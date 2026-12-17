@@ -58,6 +58,7 @@ pub(crate) fn create_vesting(
             contributor.clone(),
             total,
             duration_ledgers,
+            existing_claimed,
         ),
         (),
     );

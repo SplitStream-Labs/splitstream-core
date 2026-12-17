@@ -18,6 +18,7 @@ use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
 use crate::types::{
     CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_DEPOSITS_PAUSED_CHANGED,
+    EVENT_VESTING_CREATED,
 };
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
@@ -585,6 +586,59 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         t.env.ledger().set_sequence_number(300); // fully vested = 2_000
         assert_eq!(t.client().claim_vested(&t.admin), 1_500);
+    }
+
+    #[test]
+    fn vesting_created_reports_previous_claimed_for_first_creation_and_recreation() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.env.ledger().set_sequence_number(100);
+        t.client().create_vesting(&t.admin, &1_000, &100);
+        // First creation: nothing existed before, so previous_claimed is 0.
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_VESTING_CREATED),
+                        t.admin.clone(),
+                        1_000_i128,
+                        100_u32,
+                        0_i128,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+
+        t.env.ledger().set_sequence_number(150);
+        assert_eq!(t.client().claim_vested(&t.admin), 500);
+
+        // Re-creation preserves the claimed amount and reports it in the event.
+        t.env.ledger().set_sequence_number(200);
+        t.client().create_vesting(&t.admin, &2_000, &100);
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_VESTING_CREATED),
+                        t.admin.clone(),
+                        2_000_i128,
+                        100_u32,
+                        500_i128,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        assert_eq!(t.client().get_vesting(&t.admin).unwrap().claimed, 500);
     }
 
     #[test]
