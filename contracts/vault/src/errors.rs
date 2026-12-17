@@ -45,4 +45,8 @@ pub enum SplitStreamError {
     InsufficientFreeFunds = 18,
     /// Claims for this cycle would exceed the posted `total_amount`.
     CycleTotalExceeded = 19,
+    /// The requested sweep timelock is below the 24-hour floor.
+    SweepTimelockTooShort = 20,
+    /// The fixed-share list exceeds `MAX_FIXED_SHARES` recipients.
+    TooManyFixedShares = 21,
 }

@@ -1,6 +1,6 @@
 //! Data types shared by the vault's storage and logic modules.
 
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, String};
 
 /// Challenge-window state for one payout cycle.
 ///
@@ -57,6 +57,29 @@ pub struct SweepRequestData {
     pub requested_at: u64,
 }
 
+/// Contract identity for explorers, wallets and SDKs.
+///
+/// Every field is rendered on the fly from a compile-time constant; nothing is
+/// read from or written to storage.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractMetadata {
+    /// Product name (`SplitStreamVault`).
+    pub name: String,
+    /// Contract version, matching `get_version()`.
+    pub version: String,
+    /// Maintainer / source link.
+    pub author: String,
+}
+
+/// Product name reported by `get_metadata()`.
+pub const CONTRACT_NAME: &str = "SplitStreamVault";
+/// Version reported by `get_metadata()` and `get_version()`; matches the
+/// crate version in `contracts/vault/Cargo.toml`.
+pub const CONTRACT_VERSION: &str = "0.1.0";
+/// Maintainer link reported by `get_metadata()`.
+pub const CONTRACT_AUTHOR: &str = "https://github.com/SplitStream-Labs/splitstream-core";
+
 /// Frozen event topic names (part of the cross-repo ABI). Every emit site and
 /// test uses these constants so a typo cannot silently change the topic.
 pub const EVENT_INITIALIZED: &str = "initialized";
@@ -72,6 +95,7 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
 
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]

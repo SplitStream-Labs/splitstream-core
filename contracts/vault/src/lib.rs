@@ -42,11 +42,13 @@ mod property_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Symbol, Vec,
+};
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{ClaimContext, ContractMetadata, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -248,7 +250,8 @@ impl SplitStreamVault {
         vesting::claim_vested(&env, &contributor)
     }
 
-    /// Register (or overwrite) a sweep request, starting the 72h timelock.
+    /// Register (or overwrite) a sweep request, starting the timelock (72h by
+    /// default, configurable via `set_sweep_timelock`).
     pub fn request_sweep(env: Env, to: Address, amount: i128) -> Result<(), SplitStreamError> {
         sweep::request_sweep(&env, &to, amount)
     }
@@ -261,6 +264,14 @@ impl SplitStreamVault {
     /// Cancel any pending sweep request (idempotent).
     pub fn cancel_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::cancel_sweep(&env)
+    }
+
+    /// Update the sweep timelock (admin-gated). `secs` must be at least
+    /// `MIN_SWEEP_TIMELOCK_SECS` (24 hours) or the call fails with
+    /// `SweepTimelockTooShort`. The default stays 72 hours until first set,
+    /// and lowering it never shortens an already-pending request's wait.
+    pub fn set_sweep_timelock(env: Env, secs: u64) -> Result<(), SplitStreamError> {
+        sweep::set_sweep_timelock(&env, secs)
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────
@@ -332,6 +343,28 @@ impl SplitStreamVault {
     /// Amount still owed under vesting schedules (`sum(total - claimed)`).
     pub fn get_vesting_reserved(env: Env) -> i128 {
         storage::get_vesting_reserved(&env)
+    }
+
+    /// Contract version string. Matches `get_metadata().version`. Read-only:
+    /// built from a compile-time constant, no storage access.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, types::CONTRACT_VERSION)
+    }
+
+    /// Contract identity (`name`, `version`, `author`) for explorers, wallets
+    /// and SDKs. Read-only: built from compile-time constants, no storage
+    /// access and no TTL bump.
+    pub fn get_metadata(env: Env) -> ContractMetadata {
+        ContractMetadata {
+            name: String::from_str(&env, types::CONTRACT_NAME),
+            version: String::from_str(&env, types::CONTRACT_VERSION),
+            author: String::from_str(&env, types::CONTRACT_AUTHOR),
+        }
+    }
+
+    /// Configured sweep timelock in seconds (defaults to 72 hours).
+    pub fn get_sweep_timelock(env: Env) -> u64 {
+        storage::get_sweep_timelock(&env)
     }
 
     /// Token balance the vault actually controls: credited balances plus

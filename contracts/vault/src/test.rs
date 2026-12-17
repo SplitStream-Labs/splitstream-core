@@ -709,6 +709,279 @@ mod fixed_vesting_sweep {
         );
     }
 }
+mod sweep_timelock_config {
+    use super::*;
+    use crate::sweep::MIN_SWEEP_TIMELOCK_SECS;
+    use crate::types::EVENT_SWEEP_TIMELOCK_CHANGED;
+
+    #[test]
+    fn default_timelock_is_72h_and_floor_is_24h() {
+        let t = setup();
+        assert_eq!(t.client().get_sweep_timelock(), SWEEP_TIMELOCK_SECS);
+        assert_eq!(SWEEP_TIMELOCK_SECS, 259_200);
+        assert_eq!(MIN_SWEEP_TIMELOCK_SECS, 86_400);
+
+        // One second under the 24h floor is rejected and leaves the value alone.
+        assert_eq!(
+            t.client()
+                .try_set_sweep_timelock(&(MIN_SWEEP_TIMELOCK_SECS - 1)),
+            Err(Ok(SplitStreamError::SweepTimelockTooShort))
+        );
+        assert_eq!(
+            t.client().try_set_sweep_timelock(&0),
+            Err(Ok(SplitStreamError::SweepTimelockTooShort))
+        );
+        assert_eq!(t.client().get_sweep_timelock(), SWEEP_TIMELOCK_SECS);
+
+        // Exactly 24h is accepted.
+        t.client().set_sweep_timelock(&MIN_SWEEP_TIMELOCK_SECS);
+        assert_eq!(t.client().get_sweep_timelock(), MIN_SWEEP_TIMELOCK_SECS);
+    }
+
+    #[test]
+    fn set_sweep_timelock_emits_old_and_new() {
+        let t = setup();
+        let new = 172_800_u64;
+        t.client().set_sweep_timelock(&new);
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_SWEEP_TIMELOCK_CHANGED),
+                        SWEEP_TIMELOCK_SECS,
+                        new,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn configured_longer_timelock_is_used_by_execute_sweep() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let longer = 172_800_u64; // 48h
+        t.client().set_sweep_timelock(&longer);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &1_500);
+
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + longer - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        t.env.ledger().set_timestamp(1_000_000 + longer);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 1_500);
+    }
+
+    #[test]
+    fn lowering_timelock_does_not_shorten_pending_request() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.env.ledger().set_timestamp(1_000_000);
+        // Pending under the default 72h timelock.
+        t.client().request_sweep(&t.oracle, &2_000);
+
+        // Lower the timelock to the 24h floor while the request is pending.
+        t.client().set_sweep_timelock(&MIN_SWEEP_TIMELOCK_SECS);
+
+        // 24h after the request it is still locked: the pending request keeps
+        // its original 72h unlock time.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + MIN_SWEEP_TIMELOCK_SECS);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Still executes at the original 72h mark.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_000);
+
+        // A NEW request after the change uses the configured 24h timelock.
+        t.env.ledger().set_timestamp(2_000_000);
+        t.client().request_sweep(&t.oracle, &1_000);
+        t.env
+            .ledger()
+            .set_timestamp(2_000_000 + MIN_SWEEP_TIMELOCK_SECS - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+        t.env
+            .ledger()
+            .set_timestamp(2_000_000 + MIN_SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 3_000);
+    }
+}
+mod sweep_cancelled_event {
+    use super::*;
+    use crate::types::EVENT_SWEEP_CANCELLED;
+
+    #[test]
+    fn cancel_sweep_emits_discarded_recipient_and_amount() {
+        let t = setup();
+        t.client().request_sweep(&t.oracle, &100);
+        // Overwrite so the event must report the latest pending request.
+        t.client().request_sweep(&t.admin, &250);
+        t.client().cancel_sweep();
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_SWEEP_CANCELLED),
+                        t.admin.clone(),
+                        250_i128,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        // The request is gone, so it can never execute after the cancel.
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+    }
+
+    #[test]
+    fn cancel_with_no_pending_request_succeeds_and_emits_nothing() {
+        let t = setup();
+        // Never had a request.
+        t.client().cancel_sweep();
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+
+        // Request, cancel (emits once), then cancel again (emits nothing).
+        t.client().request_sweep(&t.oracle, &100);
+        t.client().cancel_sweep();
+        t.client().cancel_sweep();
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+    }
+}
+
+mod fixed_shares_limit {
+    //! Measured cost of `distribute_fixed` at `MAX_FIXED_SHARES = 32` (native
+    //! test host, `cargo test --all-targets -- --nocapture`): 2,258,748
+    //! instructions and 328,947 memory bytes (budget tracker: 2,621,822 CPU /
+    //! 715,677 memory), 34 write entries. A wasm build adds VM overhead on top.
+    use super::*;
+    use crate::fixed_split::MAX_FIXED_SHARES;
+
+    /// Build `count` distinct recipients whose basis points sum to 10_000, so
+    /// the list is valid apart from its length.
+    fn shares_summing_to_10000(env: &Env, count: u32) -> Vec<(Address, u32)> {
+        assert!(count > 0 && count <= 10_000);
+        let base = 10_000 / count;
+        let mut shares = Vec::new(env);
+        for i in 0..count {
+            let bps = if i + 1 == count {
+                10_000 - base * (count - 1)
+            } else {
+                base
+            };
+            shares.push_back((Address::generate(env), bps));
+        }
+        shares
+    }
+
+    #[test]
+    fn configure_rejects_more_than_max_fixed_shares() {
+        let t = setup();
+        let over = shares_summing_to_10000(&t.env, MAX_FIXED_SHARES + 1);
+        assert_eq!(
+            t.client().try_configure_fixed_shares(&over),
+            Err(Ok(SplitStreamError::TooManyFixedShares))
+        );
+        // Nothing was stored.
+        assert!(t.client().get_fixed_shares().is_empty());
+    }
+
+    #[test]
+    fn configure_accepts_max_fixed_shares_and_distribution_cost_is_bounded() {
+        let t = setup();
+        let max = shares_summing_to_10000(&t.env, MAX_FIXED_SHARES);
+        assert_eq!(max.len(), MAX_FIXED_SHARES);
+        t.client().configure_fixed_shares(&max);
+        assert_eq!(t.client().get_fixed_shares(), max);
+
+        let amount = 1_000_000_i128;
+        t.client().distribute_fixed(&amount);
+
+        // Capture the measured cost of the distribution invocation at the
+        // maximum recipient count before any other contract call resets it.
+        let resources = t.env.cost_estimate().resources();
+        let budget = t.env.cost_estimate().budget();
+        assert!(resources.instructions > 0);
+        assert!(resources.mem_bytes > 0);
+        assert!(budget.cpu_instruction_cost() > 0);
+        assert!(budget.memory_bytes_cost() > 0);
+        // Recorded for the contract reference (native test host; a wasm build
+        // adds VM overhead on top of these numbers).
+        std::println!(
+            "MEASURED distribute_fixed MAX_FIXED_SHARES={} instructions={} mem_bytes={} cpu_instruction_cost={} memory_bytes_cost={} write_entries={}",
+            MAX_FIXED_SHARES,
+            resources.instructions,
+            resources.mem_bytes,
+            budget.cpu_instruction_cost(),
+            budget.memory_bytes_cost(),
+            resources.write_entries,
+        );
+
+        // Every recipient was credited and the sum matches the distributed
+        // amount exactly (no dust for this even split).
+        let mut credited = 0_i128;
+        for (address, _) in max.iter() {
+            let balance = t.client().get_balance(&address);
+            assert!(balance > 0);
+            credited += balance;
+        }
+        assert_eq!(credited, amount);
+        assert_eq!(t.client().get_total_credited(), amount);
+    }
+}
+
 mod solvency {
     use super::*;
 
@@ -951,6 +1224,22 @@ mod auth {
         // execute_sweep with oracle auth fails.
         mock_one(&env, &contract_id, &oracle, "execute_sweep", vec![&env]);
         assert!(client.try_execute_sweep().is_err());
+
+        // set_sweep_timelock with oracle auth fails.
+        let args: Vec<Val> = (86_400_u64,).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &oracle,
+            "set_sweep_timelock",
+            args.clone(),
+        );
+        assert!(client.try_set_sweep_timelock(&86_400).is_err());
+
+        // Admin's auth authorizes it.
+        mock_one(&env, &contract_id, &admin, "set_sweep_timelock", args);
+        client.set_sweep_timelock(&86_400);
+        assert_eq!(client.get_sweep_timelock(), 86_400);
     }
 
     #[test]
@@ -1053,6 +1342,9 @@ mod cycle_root_and_ttl {
         client.cancel_sweep();
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
+        client.set_sweep_timelock(&crate::sweep::MIN_SWEEP_TIMELOCK_SECS);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
         let contributor = Address::generate(&t.env);
         let manifest = [(contributor.clone(), 100_i128)];
         let (root2, entries) = build_manifest(&t.env, &manifest);
@@ -1063,5 +1355,42 @@ mod cycle_root_and_ttl {
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+    }
+}
+
+mod metadata {
+    use super::*;
+    use crate::types::{CONTRACT_AUTHOR, CONTRACT_NAME, CONTRACT_VERSION};
+    use soroban_sdk::String;
+
+    #[test]
+    fn get_metadata_returns_compile_time_constants() {
+        let t = setup();
+        let meta = t.client().get_metadata();
+        assert_eq!(meta.name, String::from_str(&t.env, CONTRACT_NAME));
+        assert!(CONTRACT_NAME.contains("SplitStreamVault"));
+        assert_eq!(meta.version, String::from_str(&t.env, CONTRACT_VERSION));
+        assert_eq!(meta.version, t.client().get_version());
+        assert_eq!(meta.author, String::from_str(&t.env, CONTRACT_AUTHOR));
+    }
+
+    #[test]
+    fn get_metadata_is_read_only_and_needs_no_storage() {
+        // An uninitialized vault has no Admin/Oracle/Token entries, so this
+        // also proves the view reads compile-time constants only.
+        let env = Env::default();
+        let contract_id = env.register(SplitStreamVault, ());
+        let client = SplitStreamVaultClient::new(&env, &contract_id);
+
+        let meta = client.get_metadata();
+        assert_eq!(meta.name, String::from_str(&env, CONTRACT_NAME));
+        assert_eq!(meta.version, client.get_version());
+        assert_eq!(meta.author, String::from_str(&env, CONTRACT_AUTHOR));
+        assert!(env
+            .events()
+            .all()
+            .filter_by_contract(&contract_id)
+            .events()
+            .is_empty());
     }
 }

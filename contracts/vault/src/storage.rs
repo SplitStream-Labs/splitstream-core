@@ -47,6 +47,13 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
+    /// Configured sweep timelock in seconds — instance storage; absent means
+    /// the default 72h `SWEEP_TIMELOCK_SECS`.
+    SweepTimelock,
+    /// Unlock timestamp captured when the pending sweep was requested —
+    /// instance storage; prevents a lowered timelock from shortening an
+    /// already-pending request's remaining time.
+    SweepRequestUnlockAt,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -307,6 +314,44 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
         .persistent()
         .set(&DataKey::SweepRequest, request);
     bump_persistent(env, &DataKey::SweepRequest);
+}
+
+/// Configured sweep timelock in seconds; defaults to `SWEEP_TIMELOCK_SECS`
+/// (72 hours) until `set_sweep_timelock` stores a value, so existing
+/// deployments keep the original 72-hour delay without migration.
+pub fn get_sweep_timelock(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get::<DataKey, u64>(&DataKey::SweepTimelock)
+        .unwrap_or(crate::sweep::SWEEP_TIMELOCK_SECS)
+}
+
+/// Store the configured sweep timelock in instance storage.
+pub fn set_sweep_timelock(env: &Env, secs: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::SweepTimelock, &secs);
+}
+
+/// Unlock timestamp snapshotted when the pending sweep was requested.
+pub fn get_sweep_unlock_at(env: &Env) -> Option<u64> {
+    env.storage()
+        .instance()
+        .get::<DataKey, u64>(&DataKey::SweepRequestUnlockAt)
+}
+
+/// Snapshot the pending sweep's unlock timestamp.
+pub fn set_sweep_unlock_at(env: &Env, unlock_at: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::SweepRequestUnlockAt, &unlock_at);
+}
+
+/// Remove the pending sweep's unlock snapshot, if present.
+pub fn clear_sweep_unlock_at(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::SweepRequestUnlockAt);
 }
 
 /// Clear any pending sweep request; returns true if one existed.

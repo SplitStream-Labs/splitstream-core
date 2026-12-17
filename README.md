@@ -21,8 +21,9 @@ contributors via three strategies:
    claim by proving a `(contributor, amount)` leaf against the root and are
    credited a pull-payment balance they withdraw themselves.
 2. **Fixed basis-point waterfalls** — recurring team/community/reserve splits.
-   The admin configures a share list summing to exactly 10,000 bps and the
-   oracle (or admin, manually) triggers distributions.
+   The admin configures a share list of at most 32 recipients summing to
+   exactly 10,000 bps and the oracle (or admin, manually) triggers
+   distributions.
 3. **Linear vesting streams** — maintainer retention rewards, paid directly on
    claim.
 
@@ -144,17 +145,20 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `challenge_and_replace_root(cycle_id, new_root, new_total_amount)` | admin | Replaces the root within the dispute window (once). |
 | `credit_claim(contributor, cycle_id, amount, proof)` | contributor | Verifies the Merkle proof and credits the claimable balance. |
 | `withdraw(contributor)` | contributor | Pays out the claimable balance (checks-effects-interactions). |
-| `configure_fixed_shares(shares)` | admin | Sets the bps split list (must sum to 10_000). |
+| `configure_fixed_shares(shares)` | admin | Sets the bps split list (must sum to 10_000 and have at most `MAX_FIXED_SHARES = 32` recipients). |
 | `distribute_fixed(amount)` | oracle | Credits each recipient `amount * bps / 10_000`. |
 | `admin_distribute_fixed(amount)` | admin | Manual distribution; same body/events as `distribute_fixed`. |
 | `create_vesting(contributor, total, duration_ledgers)` | admin | Creates/re-creates a linear vesting schedule (preserves `claimed`). |
 | `claim_vested(contributor)` | contributor | Claims newly vested tokens, transferring them directly. |
-| `request_sweep(to, amount)` | admin | Registers a sweep request, starting the 72h timelock. |
+| `request_sweep(to, amount)` | admin | Registers a sweep request, starting the timelock (72h default, configurable). |
 | `execute_sweep()` | admin | Executes the sweep once the timelock has elapsed. |
-| `cancel_sweep()` | admin | Clears a pending sweep request (idempotent). |
+| `cancel_sweep()` | admin | Clears a pending sweep request (idempotent), emitting `sweep_cancelled(to, amount)` when one existed. |
+| `set_sweep_timelock(secs)` | admin | Updates the sweep timelock; 24h floor (`MIN_SWEEP_TIMELOCK_SECS = 86_400`), 72h default, emits `sweep_timelock_changed(old, new)`. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
+| `get_sweep_timelock()` | — | Configured sweep timelock in seconds (default 259 200 = 72h). |
+| `get_version()` / `get_metadata()` | — | Contract version and `{name, version, author}` metadata; compile-time constants, no storage. |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
 documents every parameter, event, and error discriminant.
@@ -186,7 +190,7 @@ the address above.
 contracts/vault/src/
 ├── lib.rs         # #[contract] + #[contractimpl] entry points
 ├── storage.rs     # DataKey enum + typed get/set helpers with TTL bumps
-├── types.rs       # CycleInfo, VestingData, SweepRequestData
+├── types.rs       # CycleInfo, VestingData, SweepRequestData, ContractMetadata
 ├── errors.rs      # #[contracterror] SplitStreamError
 ├── merkle.rs      # leaf hashing + sorted-pair proof verification
 ├── claims.rs      # credit_claim, withdraw
@@ -212,10 +216,25 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
 - **Sweeps are capped at free funds.** `execute_sweep` compares the requested
   amount against the token balance minus `CreditedTotal` and
   `VestingReserved`, and fails with `InsufficientFreeFunds` otherwise. Without
-  it a 72-hour timelock only delays draining funds that are already owed.
+  it the 72-hour default timelock only delays draining funds that are already
+  owed.
+- **The sweep timelock is configurable with a 24-hour floor.** The default
+  stays `SWEEP_TIMELOCK_SECS = 259_200` (72h) for existing deployments;
+  `set_sweep_timelock(secs)` rejects anything below `MIN_SWEEP_TIMELOCK_SECS =
+  86_400` (24h) with `SweepTimelockTooShort` (20) and emits
+  `sweep_timelock_changed(old, new)`. Lowering the timelock never shortens an
+  already-pending request: `request_sweep` captures the unlock timestamp and
+  `execute_sweep` honours it.
+- **Fixed-share recipients are capped at 32.** `configure_fixed_shares` rejects
+  a list longer than `MAX_FIXED_SHARES = 32` with `TooManyFixedShares` (21) so
+  the single-transaction distribution loop stays inside the Soroban budget. At
+  the maximum, a distribution of `1_000_000` measured 2,258,748 instructions /
+  328,947 memory bytes in the native test host — see the
+  [contract reference](docs/contract-reference.md#public-functions).
 - **`SweepRequest` is persistent, not temporary.** Temporary entries have a
-  Mainnet max TTL of 17,280 ledgers (~1 day), shorter than the 72-hour sweep
-  timelock — a request there would expire before it could execute.
+  Mainnet max TTL of 17,280 ledgers (~1 day), shorter than the default 72-hour
+  sweep timelock (24h floor) — a request there would expire before it could
+  execute.
 - **`distribute_fixed` is split into two auth-gated functions.** The SDK's
   22.x auth rework removed `current_contract_invoker` (the caller-introspection
   API), and a failed `require_auth` aborts the invocation, so an

@@ -126,27 +126,38 @@ duration, so a schedule never vests more than `total`. Behaviour is proven by
 and `vesting_rejects_invalid_params_and_missing_schedule` in
 `contracts/vault/src/test.rs`.
 
-## Sweep lifecycle (72-hour timeline)
+## Sweep lifecycle (configurable timelock, 72-hour default)
 
-`request_sweep` records `{to, amount, requested_at}` and starts the
-`SWEEP_TIMELOCK_SECS = 259_200` second (72 hour) clock from
-`contracts/vault/src/sweep.rs`.
+`request_sweep` records `{to, amount, requested_at}` and captures the unlock
+timestamp under the timelock in force. The default is
+`SWEEP_TIMELOCK_SECS = 259_200` seconds (72 hours) from
+`contracts/vault/src/sweep.rs`; `set_sweep_timelock(secs)` (admin-gated) can
+change it but rejects anything below `MIN_SWEEP_TIMELOCK_SECS = 86_400`
+seconds (24 hours) with `SweepTimelockTooShort` (20). Changing the timelock
+emits `sweep_timelock_changed(old, new)`.
 
 ```
-t=0 request_sweep -> pending
+t=0 request_sweep -> pending, unlock_at = t + timelock (snapshot)
   |-- request_sweep again: overwrite, timelock restarts at the new requested_at
-  |-- cancel_sweep: clear request (idempotent)
-  `-- t >= 72h execute_sweep:
+  |-- cancel_sweep: clear request (idempotent), emit sweep_cancelled(to, amount)
+  `-- t >= max(requested_at + timelock, unlock_at snapshot) execute_sweep:
         amount <= balance(vault) - CreditedTotal - VestingReserved
         else InsufficientFreeFunds (18)
         transfer, clear request, emit sweep_executed
 ```
 
+Lowering the timelock never makes a pending request executable earlier: the
+snapshot captured at request time still applies. Raising it extends the wait,
+because the current configured timelock is always checked too. `cancel_sweep`
+reports the discarded recipient and amount in `sweep_cancelled(to, amount)`
+only after the request has been cleared.
+
 `InsufficientFreeFunds` is the liability cap: `CreditedTotal` (all pull-payment
 balances) plus `VestingReserved` (`sum(total - claimed)`) are reserved, so a
 sweep can only move free funds. Storage TTL matters here: the pending request is
 persistent (`SweepRequest`) because temporary storage's ~1-day Mainnet maximum
-TTL is shorter than the 72-hour timelock. The state diagram complements the
+TTL is shorter than the default 72-hour timelock (and matches the 24-hour
+floor). The state diagram complements the
 [sequence diagram](#sequence-diagrams); see the
 [maintainer runbook](for-maintainers.md#the-sweep-mechanism).
 
@@ -195,7 +206,8 @@ replacement requires `elapsed < 86_400`, and claims require
 There is no per-cycle cancel or re-post — `post_cycle_root` rejects an
 already-posted cycle with `CycleAlreadyPosted`. A corrected distribution has to
 be posted as a new cycle root, subject to a new 24-hour window. The only other
-admin lever over pooled funds is the sweep (72-hour timelock, below).
+admin lever over pooled funds is the sweep (configurable timelock, 72-hour
+default, below).
 
 ## The three settlement strategies
 
@@ -208,7 +220,10 @@ The root is locked by the first successful claim.
 
 **Fixed basis-point waterfalls** — recurring team/community/reserve splits. The
 admin calls `configure_fixed_shares` (admin auth) with a share list whose basis
-points sum to exactly 10 000, or it is rejected with `InvalidShareTotal`.
+points sum to exactly 10 000, or it is rejected with `InvalidShareTotal`. The
+list may hold at most `MAX_FIXED_SHARES = 32` recipients; a longer list is
+rejected with `TooManyFixedShares` (21), which bounds the `distribute_fixed`
+loop to 32 iterations inside one transaction.
 Distributions are triggered by the oracle via `distribute_fixed` (oracle auth)
 or manually by the admin via `admin_distribute_fixed` (admin auth). Both credit
 each recipient `amount * bps / 10_000` to their pull-payment balance and emit
@@ -258,7 +273,7 @@ sequenceDiagram
 ```
 Caption: see the [contract reference](contract-reference.md#errors).
 
-Sweep path with the 72-hour timelock:
+Sweep path with the default 72-hour timelock (24-hour floor):
 
 ```mermaid
 sequenceDiagram
@@ -266,7 +281,7 @@ sequenceDiagram
     participant Vault
     participant Token
     Admin->>Vault: request_sweep(to, amount)
-    Note over Vault: SWEEP_TIMELOCK_SECS = 259_200s (72h)
+    Note over Vault: timelock = SWEEP_TIMELOCK_SECS = 259_200s default (min 86_400s)
     Admin->>Vault: execute_sweep()
     Vault->>Vault: check amount <= balance - credited - reserved
     Vault->>Token: transfer(vault, to, amount)

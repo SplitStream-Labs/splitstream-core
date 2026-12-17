@@ -24,7 +24,7 @@ flowchart TB
         WITHDRAW["withdraw (pull payment)"]
         SPLIT["fixed basis-point splits"]
         VEST["linear vesting"]
-        SWEEP["sweep (72h timelock)"]
+        SWEEP["sweep (default 72h timelock, 24h floor)"]
         ROOT --> WINDOW --> CLAIM --> WITHDRAW
     end
 
@@ -74,7 +74,7 @@ must land in all three repos together.
    verifies. Described once, in
    [Manifest reference](actions/manifest-reference.md).
 
-3. **The contract ABI.** The 22 public functions and the 19 error
+3. **The contract ABI.** The 28 public functions and the 21 error
    discriminants of `splitstream-core` are addressed by name and number from
    both the SDK and the relay. Error numbers must never be renumbered — see
    [Contract reference](core/contract-reference.md).
@@ -95,7 +95,8 @@ must land in all three repos together.
    pull-payment balance, then `withdraw` to receive the tokens.
 6. Separately, the admin configures fixed basis-point splits and vesting
    schedules for recurring team payouts; those are not gated by the challenge
-   window. Treasury sweeps are gated by a 72-hour timelock instead.
+   window. Treasury sweeps are gated by a 72-hour default timelock (configurable,
+24-hour floor) instead.
 
 ## Why three repositories
 
