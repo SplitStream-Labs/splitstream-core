@@ -6,7 +6,7 @@ use soroban_sdk::{Address, Env, MuxedAddress, Symbol};
 
 use crate::errors::SplitStreamError;
 use crate::storage;
-use crate::types::VestingData;
+use crate::types::{VestingData, EVENT_VESTED_CLAIMED, EVENT_VESTING_CREATED};
 
 /// Create (or re-create) a linear vesting schedule for a contributor.
 ///
@@ -54,7 +54,7 @@ pub(crate) fn create_vesting(
 
     env.events().publish(
         (
-            Symbol::new(env, "vesting_created"),
+            Symbol::new(env, EVENT_VESTING_CREATED),
             contributor.clone(),
             total,
             duration_ledgers,
@@ -109,7 +109,7 @@ pub(crate) fn claim_vested(env: &Env, contributor: &Address) -> Result<i128, Spl
 
     env.events().publish(
         (
-            Symbol::new(env, "vested_claimed"),
+            Symbol::new(env, EVENT_VESTED_CLAIMED),
             contributor.clone(),
             claimable,
         ),

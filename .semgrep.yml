@@ -1,0 +1,16 @@
+rules:
+  - id: no-unwrap-outside-tests
+    pattern: $X.unwrap()
+    paths:
+      include:
+        - contracts/**/*.rs
+    message: "avoid unwrap() in production code"
+    severity: WARNING
+  - id: ignored-result
+    pattern: let _ = $EXPR;
+    paths:
+      include:
+        - contracts/**/*.rs
+    message: "ignored Result; handle or propagate it"
+    severity: ERROR
+EOF

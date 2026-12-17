@@ -6,6 +6,7 @@ use soroban_sdk::{Address, Env, Symbol, Vec};
 
 use crate::errors::SplitStreamError;
 use crate::storage;
+use crate::types::*;
 
 /// Total basis points in a whole (100.00%).
 const BASIS_POINTS: i128 = 10_000;
@@ -35,7 +36,7 @@ pub(crate) fn configure_fixed_shares(
 
     storage::set_fixed_shares(env, shares);
     env.events().publish(
-        (Symbol::new(env, "fixed_shares_configured"),),
+        (Symbol::new(env, EVENT_FIXED_SHARES_CONFIGURED),),
         shares.clone(),
     );
     Ok(())
@@ -90,7 +91,7 @@ fn internal_distribute_fixed(env: &Env, amount: i128) -> Result<(), SplitStreamE
         storage::add_balance(env, &address, share)?;
         env.events().publish(
             (
-                Symbol::new(env, "fixed_distributed"),
+                Symbol::new(env, EVENT_FIXED_DISTRIBUTED),
                 address.clone(),
                 share,
             ),

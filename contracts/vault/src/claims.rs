@@ -6,7 +6,7 @@ use soroban_sdk::{Address, BytesN, Env, MuxedAddress, Symbol, Vec};
 use crate::errors::SplitStreamError;
 use crate::merkle;
 use crate::storage;
-use crate::types::CHALLENGE_WINDOW_SECS;
+use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_CLAIM_CREDITED, EVENT_WITHDRAWN};
 
 /// Whether claims are open for a cycle under the same rule `credit_claim`
 /// enforces. Unposted cycles are not open.
@@ -86,7 +86,7 @@ pub(crate) fn credit_claim(
 
     env.events().publish(
         (
-            Symbol::new(env, "claim_credited"),
+            Symbol::new(env, EVENT_CLAIM_CREDITED),
             contributor.clone(),
             cycle_id,
             amount,
@@ -115,7 +115,11 @@ pub(crate) fn withdraw(env: &Env, contributor: &Address) -> Result<(), SplitStre
     soroban_sdk::token::TokenClient::new(env, &token).transfer(&contract, &to, &balance);
 
     env.events().publish(
-        (Symbol::new(env, "withdrawn"), contributor.clone(), balance),
+        (
+            Symbol::new(env, EVENT_WITHDRAWN),
+            contributor.clone(),
+            balance,
+        ),
         (),
     );
     Ok(())

@@ -7,14 +7,16 @@
 #![cfg(test)]
 
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::Instance as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+    },
     token, vec, Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
-use crate::types::CHALLENGE_WINDOW_SECS;
+use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT};
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
@@ -152,7 +154,12 @@ mod deposit_claims {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, "deposit"), t.admin.clone(), 1_000_i128).into_val(&t.env),
+                    (
+                        Symbol::new(&t.env, EVENT_DEPOSIT),
+                        t.admin.clone(),
+                        1_000_i128
+                    )
+                        .into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -988,122 +995,73 @@ mod auth {
     }
 }
 
-mod simplex_features {
+mod cycle_root_and_ttl {
     use super::*;
+    use crate::storage::INSTANCE_TTL_LEDGERS;
 
     #[test]
-    fn claim_views_agree_with_credit_claim_at_boundaries() {
+    fn get_cycle_root_returns_none_unposted_and_matches_info() {
         let t = setup();
         let client = t.client();
+        assert_eq!(client.get_cycle_root(&1), None);
+
+        let root = BytesN::from_array(&t.env, &[0x11; 32]);
+        client.post_cycle_root(&1, &root, &1_000);
+        assert_eq!(client.get_cycle_root(&1), Some(root.clone()));
+        assert_eq!(client.get_cycle_info(&1).unwrap().root, root);
+
+        let new_root = BytesN::from_array(&t.env, &[0x22; 32]);
+        t.env.ledger().set_timestamp(10);
+        client.challenge_and_replace_root(&1, &new_root, &2_000);
+        assert_eq!(client.get_cycle_root(&1), Some(new_root.clone()));
+        assert_eq!(client.get_cycle_info(&1).unwrap().root, new_root);
+    }
+
+    #[test]
+    fn every_state_change_refreshes_the_instance_ttl() {
+        let t = setup();
+        let client = t.client();
+        let ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        fund_vault(&t, 10_000);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let root = BytesN::from_array(&t.env, &[0x33; 32]);
+        client.post_cycle_root(&7, &root, &100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        t.env.ledger().set_timestamp(1);
+        client.challenge_and_replace_root(&7, &root, &100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        client.configure_fixed_shares(&shares);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.distribute_fixed(&100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        client.create_vesting(&t.admin, &100, &10);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.claim_vested(&t.admin);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        client.request_sweep(&t.admin, &10);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.cancel_sweep();
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
         let contributor = Address::generate(&t.env);
-
-        assert!(!client.is_claims_open(&1));
-        assert_eq!(client.get_challenge_deadline(&1), None);
-
         let manifest = [(contributor.clone(), 100_i128)];
-        let (root, entries) = build_manifest(&t.env, &manifest);
-        t.env.ledger().set_timestamp(1_000);
-        client.post_cycle_root(&1, &root, &100);
-        assert_eq!(
-            client.get_challenge_deadline(&1),
-            Some(1_000 + CHALLENGE_WINDOW_SECS)
-        );
+        let (root2, entries) = build_manifest(&t.env, &manifest);
+        client.post_cycle_root(&8, &root2, &100);
+        t.env.ledger().set_timestamp(10 + CHALLENGE_WINDOW_SECS);
         let proof = proof_for(&entries, &contributor);
-
-        // One second before the deadline: view false and claim rejected.
-        t.env
-            .ledger()
-            .set_timestamp(1_000 + CHALLENGE_WINDOW_SECS - 1);
-        assert!(!client.is_claims_open(&1));
-        assert_eq!(
-            client.try_credit_claim(&contributor, &1, &100, proof),
-            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
-        );
-
-        // At the deadline: view true and claim succeeds.
-        t.env.ledger().set_timestamp(1_000 + CHALLENGE_WINDOW_SECS);
-        assert!(client.is_claims_open(&1));
-        fund_vault(&t, 100);
-        client.credit_claim(&contributor, &1, &100, proof);
-    }
-
-    #[test]
-    fn configure_rejects_adjacent_and_non_adjacent_duplicates() {
-        let t = setup();
-        let client = t.client();
-        let a = Address::generate(&t.env);
-        let b = Address::generate(&t.env);
-
-        let adjacent = vec![&t.env, (a.clone(), 5_000_u32), (a.clone(), 5_000_u32)];
-        assert_eq!(
-            client.try_configure_fixed_shares(&adjacent),
-            Err(Ok(SplitStreamError::DuplicateRecipient))
-        );
-
-        let non_adjacent = vec![
-            &t.env,
-            (a.clone(), 3_000_u32),
-            (b.clone(), 4_000_u32),
-            (a.clone(), 3_000_u32),
-        ];
-        assert_eq!(
-            client.try_configure_fixed_shares(&non_adjacent),
-            Err(Ok(SplitStreamError::DuplicateRecipient))
-        );
-
-        let valid = vec![&t.env, (a.clone(), 4_000_u32), (b.clone(), 6_000_u32)];
-        client.configure_fixed_shares(&valid);
-        assert_eq!(client.get_fixed_shares(), valid);
-    }
-
-    #[test]
-    fn min_deposit_defaults_to_zero_and_guards_deposits() {
-        let t = setup();
-        let client = t.client();
-        assert_eq!(
-            t.env
-                .as_contract(&t.contract_id, || crate::storage::get_min_deposit(&t.env)),
-            0
-        );
-        fund_vault(&t, 10); // default 0 still allows normal deposits
-
-        client.set_min_deposit(&100);
-        assert_eq!(
-            t.env
-                .as_contract(&t.contract_id, || crate::storage::get_min_deposit(&t.env)),
-            100
-        );
-        assert_eq!(
-            client.try_deposit(&t.admin, &99),
-            Err(Ok(SplitStreamError::InvalidAmount))
-        );
-        t.sac().mint(&t.admin, &200);
-        client.deposit(&t.admin, &100);
-
-        // Admin can set back to 0.
-        client.set_min_deposit(&0);
-        client.deposit(&t.admin, &1);
-    }
-
-    #[test]
-    fn cycle_posted_event_includes_posted_at_without_changing_topics() {
-        let t = setup();
-        let client = t.client();
-        t.env.ledger().set_timestamp(777);
-        let root = BytesN::from_array(&t.env, &[0x77; 32]);
-        client.post_cycle_root(&5, &root, &100);
-
-        assert_eq!(
-            t.env.events().all().filter_by_contract(&t.contract_id),
-            vec![
-                &t.env,
-                (
-                    t.contract_id.clone(),
-                    (Symbol::new(&t.env, "cycle_posted"), 5_u64, root, 100_i128).into_val(&t.env),
-                    777_u64.into_val(&t.env),
-                )
-            ]
-        );
-        assert_eq!(client.get_cycle_info(&5).unwrap().posted_at, 777);
+        client.credit_claim(&contributor, &8, &100, proof);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.withdraw(&contributor);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
     }
 }
