@@ -150,3 +150,74 @@ state-changing call returns `NotInitialized` (code 1).
 - Bookkeeping is per-entry with a persistent TTL of `535_680` ledgers (~31 days
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
+
+## Dependency and toolchain policy
+
+The repository pins its toolchain in `rust-toolchain.toml` (Rust stable plus
+the `wasm32v1-none` target and clippy/rustfmt) and its minimum supported Rust
+version is 1.91 (`rust-version = "1.91"` in `Cargo.toml`). `soroban-sdk` is
+pinned to `28.0.0` in `contracts/vault/Cargo.toml`; dependabot proposes
+updates through `.github/dependabot.yml`. The SDK major and the `stellar-cli`
+major must match because the CLI refuses to emit a contract artifact for a
+newer SDK major. CI pins `STELLAR_CLI_VERSION: 28.1.0`.
+
+Upgrade procedure:
+
+1. Bump the dependency in `Cargo.toml` and update `Cargo.lock`.
+2. Run `cargo check --all-targets`, `cargo test --workspace`, and
+   `cargo clippy --all-targets -- -D warnings`.
+3. Run `stellar contract build --package splitstream-vault` and compare the
+   wasm size with the previous artifact.
+4. Open a PR with the licence and MSRV check result. Prefer no new dependency;
+   if one is needed, justify it, confirm its licence is Apache-2.0-compatible
+   and verify it builds on Rust 1.91. The repository malware scan runs on
+   every PR and its output is part of the review.
+
+## Checklist: adding a new entry point
+
+Before changing a public signature, review the frozen surface: error
+discriminants, event topic names, Merkle leaf format and storage keys.
+
+Checklist:
+
+- [ ] Add the function to `contracts/vault/src/lib.rs` (or the module it belongs to).
+- [ ] Add `require_auth()` for the correct role and `storage::bump_instance`.
+- [ ] Add a `SplitStreamError` variant only at the end of `errors.rs` if needed.
+- [ ] Add a storage key to `storage.rs` (never rename or remove existing keys).
+- [ ] Emit an event and document its topic and payload.
+- [ ] Add unit tests in `contracts/vault/src/test.rs`, including the auth matrix test.
+- [ ] Update `docs/contract-reference.md` (functions, errors, events, storage) and the ABI snapshot if present.
+- [ ] Add a benchmark baseline entry if the function is on a hot path.
+- [ ] Update `README.md` and `CHANGELOG.md`.
+
+## Test harness patterns
+
+Tests live in `contracts/vault/src/test.rs` and use `soroban-sdk` testutils.
+
+Register and initialize the contract:
+
+```rust
+let env = Env::default();
+let admin = Address::generate(&env);
+let oracle = Address::generate(&env);
+let token = env.register_stellar_asset_contract_v2(admin.clone()).address();
+let contract_id = env.register(SplitStreamVault, ());
+let client = SplitStreamVaultClient::new(&env, &contract_id);
+client.initialize(&admin, &oracle, &token);
+```
+
+Prefer explicit `env.mock_auths(&[MockAuth { address, invoke: &MockAuthInvoke {
+contract, fn_name, args, sub_invokes: &[] } }])` over `env.mock_all_auths()` when
+testing authorization: it proves the exact address and function that passed,
+and rejects a different role. `mock_all_auths()` is acceptable only for happy
+path tests where auth is not under test.
+
+Set timestamps with `env.ledger().set_timestamp(seconds)` and jump ledgers with
+`env.ledger().set_sequence_number(n)` (both from
+`soroban_sdk::testutils::Ledger`). Remember the challenge window and sweep
+timelock are timestamp seconds, while vesting uses ledger sequence numbers.
+
+Build a test manifest with `build_manifest(&env, &entries)` and look up a proof
+with `proof_for(&entries, &contributor)`. Both use the frozen leaf format and
+sorted-pair hashing from `merkle.rs`, so a proof that passes in the test passes
+on-chain.

@@ -57,6 +57,13 @@ verification — treat it as a breaking protocol change.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
 
+## Reference checklists
+
+- [Dependency and toolchain policy](docs/developer-guide.md#dependency-and-toolchain-policy)
+- [Release checklist](docs/for-maintainers.md#release-checklist)
+- [Adding a new entry point](docs/developer-guide.md#checklist-adding-a-new-entry-point)
+- [Test harness patterns](docs/developer-guide.md#test-harness-patterns)
+
 ## Testing
 
 - One test module per feature in `test.rs`: deposit/pull-payment claims,

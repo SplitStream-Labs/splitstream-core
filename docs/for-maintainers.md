@@ -165,3 +165,20 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Release checklist
+
+1. Version bump: update the package version in `contracts/vault/Cargo.toml`
+   and add the release entry to `CHANGELOG.md`. Maintainer confirms.
+2. Update the ABI snapshot (if present) and run `cargo test --workspace`,
+   `cargo clippy --all-targets -- -D warnings`, and
+   `stellar contract build --package splitstream-vault`. CI proves these.
+3. Record the wasm SHA-256 hash and update the Testnet address table in
+   `README.md` and `docs/contract-reference.md`. Maintainer confirms.
+4. Deploy to Testnet with `stellar contract deploy --wasm <hash> --network testnet`,
+   then initialize with the admin, oracle and token addresses and run the
+   smoke calls (`get_available_funds`, `get_fixed_shares`, `get_total_credited`).
+   Deployment tx hashes prove the steps.
+5. Build the docs (`mkdocs build`) and check links with the docs workflow.
+6. Announce the release, update the address table and publish the wasm hash.
+   Maintainer confirms.
