@@ -161,3 +161,55 @@ re-create a schedule. The contributor calls `claim_vested` (contributor auth) to
 claim whatever has newly vested, which is transferred directly rather than
 credited to a pull-payment balance. Re-creating a schedule preserves the
 already-claimed amount, so a replaced schedule can never pay twice.
+
+## Sequence diagrams
+
+Happy path: deposit, post, wait for the challenge window, claim, withdraw.
+
+```mermaid
+sequenceDiagram
+    participant Funder
+    participant Oracle
+    participant Vault
+    participant Contributor
+    Funder->>Vault: deposit(from, amount)
+    Oracle->>Vault: post_cycle_root(cycle_id, root, total)
+    Note over Vault: 24h challenge window
+    Contributor->>Vault: credit_claim(contributor, cycle_id, amount, proof)
+    Vault-->>Contributor: balance credited, claims_started=true
+    Contributor->>Vault: withdraw(contributor)
+    Vault-->>Contributor: tokens transferred
+```
+Caption: see the [contract reference](contract-reference.md#public-functions).
+
+Challenge path, including a failed second replacement:
+
+```mermaid
+sequenceDiagram
+    participant Oracle
+    participant Admin
+    participant Vault
+    Oracle->>Vault: post_cycle_root(cycle_id, old_root, total)
+    Admin->>Vault: challenge_and_replace_root(cycle_id, new_root, new_total)
+    Vault-->>Admin: root replaced, replaced=true, posted_at unchanged
+    Admin->>Vault: challenge_and_replace_root(cycle_id, other_root, other_total)
+    Vault-->>Admin: RootAlreadyReplaced (15)
+    Note over Vault: first claim sets claims_started=true and locks the root
+```
+Caption: see the [contract reference](contract-reference.md#errors).
+
+Sweep path with the 72-hour timelock:
+
+```mermaid
+sequenceDiagram
+    participant Admin
+    participant Vault
+    participant Token
+    Admin->>Vault: request_sweep(to, amount)
+    Note over Vault: SWEEP_TIMELOCK_SECS = 259_200s (72h)
+    Admin->>Vault: execute_sweep()
+    Vault->>Vault: check amount <= balance - credited - reserved
+    Vault->>Token: transfer(vault, to, amount)
+    Vault-->>Admin: sweep_executed, request cleared
+```
+Caption: see the [contract reference](contract-reference.md#public-functions).
