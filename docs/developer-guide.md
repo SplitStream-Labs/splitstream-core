@@ -164,8 +164,8 @@ Topic names are frozen ABI; payload fields and order are documented there.
 
 ## Documentation checks
 
-`scripts/check_docs_nav.py` guards the unified documentation site's navigation;
-it runs in `.github/workflows/docs.yml` and is covered by
+Two stdlib scripts guard the unified documentation site; both run in
+`.github/workflows/docs.yml` and are covered by
 `python3 -m unittest discover -s scripts -v`.
 
 - `scripts/check_docs_nav.py` — checks that every markdown page under `docs/`
@@ -175,3 +175,19 @@ it runs in `.github/workflows/docs.yml` and is covered by
   `sdk-cli/` entries are verified when the sibling repositories are checked
   out under `siblings/` (as in the docs workflow). Run:
   `python3 scripts/check_docs_nav.py`.
+- `scripts/check_docs_links.py` — vendored, dependency-free link checker over
+  the built `site/` directory. It checks relative file links and internal
+  `#anchors` (same-page anchors included), resolves root-relative links against
+  the `site_url` base path, and with `--external` checks external `http(s)`
+  links with retries, exponential backoff, `Retry-After` handling and a HEAD to
+  GET fallback; a persistent `429` is reported as a warning, not a failure.
+  Failures name the source page and the broken target. Run:
+
+  ```bash
+  python3 scripts/check_docs_links.py --site site
+  python3 scripts/check_docs_links.py --site site --external
+  ```
+
+Known false positives are allowlisted in `.docs-link-allowlist` as
+`<source-html-relative-to-site> <target>  # reason`; keep entries specific and
+always include a reason.

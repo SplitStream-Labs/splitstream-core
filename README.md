@@ -197,7 +197,7 @@ contracts/vault/src/
 
 docs/              # this repo's documentation (merged into the unified site)
 docs-hub/          # landing page + cross-repo architecture page for the site
-scripts/           # assemble_docs.py, check_docs_nav.py — docs assembly and nav checks
+scripts/           # assemble_docs.py, check_docs_nav.py, check_docs_links.py, malware_scan.py
 ```
 
 ## Design decisions & known deviations
