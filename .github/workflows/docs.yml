@@ -18,14 +18,22 @@ on:
       - scripts/assemble_docs.py
       - assets/**
       - .github/workflows/docs.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - docs/**
+      - docs-hub/**
+      - mkdocs.yml
+      - requirements-docs.txt
+      - scripts/assemble_docs.py
+      - assets/**
+      - .github/workflows/docs.yml
   workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Never run two Pages deployments at once; let an in-flight run finish.
 concurrency:
@@ -36,26 +44,28 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout splitstream-core
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Checkout splitstream-actions
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: SplitStream-Labs/splitstream-actions
           ref: main
           path: siblings/splitstream-actions
 
       - name: Checkout splitstream-sdk-cli
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: SplitStream-Labs/splitstream-sdk-cli
           ref: main
           path: siblings/splitstream-sdk-cli
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -79,28 +89,35 @@ jobs:
       # brand-new repository has no Pages site and `deploy-pages` fails with
       # "Ensure GitHub Pages has been enabled".
       - name: Setup Pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         with:
           enablement: true
 
       - name: Build site
-        # Not --strict: the sibling repositories are pulled from their current
-        # main at build time, so a new page there must not fail the deployment.
-        run: mkdocs build
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            mkdocs build --strict
+          else
+            mkdocs build
+          fi
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: site
 
   deploy:
     name: deploy
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

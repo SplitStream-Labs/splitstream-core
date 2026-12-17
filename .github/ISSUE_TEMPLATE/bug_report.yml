@@ -1,0 +1,69 @@
+name: Bug Report / Payout Discrepancy
+description: Report an issue or payout discrepancy in the SplitStreamVault contract
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **SECURITY WARNING**: NEVER paste secret keys (`S...`) here. Report vulnerabilities privately via the [security advisory](https://github.com/SplitStream-Labs/splitstream-core/security/advisories/new) — see SECURITY.md.
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      description: Which network is the contract on?
+      options: [Testnet, Mainnet, Local]
+    validations:
+      required: true
+  - type: input
+    id: contract
+    attributes:
+      label: Vault contract ID
+      description: The `C...` contract address (from the deployed address table or explorer).
+    validations:
+      required: true
+  - type: input
+    id: wasm_hash
+    attributes:
+      label: Wasm hash
+      description: From Stellar Expert WASM tab or `stellar contract info --id <id> --network testnet`.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: get_version value (if available)
+      description: Output of the contract's `get_version` view, if the deployment exposes it.
+  - type: input
+    id: function
+    attributes:
+      label: Function invoked
+      description: e.g. credit_claim, withdraw, distribute_fixed
+    validations:
+      required: true
+  - type: textarea
+    id: call
+    attributes:
+      label: Exact call and error discriminant
+      description: Arguments, auth role and the numeric error code (e.g. InvalidProof = 7). Include the exact call sequence.
+    validations:
+      required: true
+  - type: input
+    id: sdk
+    attributes:
+      label: SDK/CLI used and version
+      description: e.g. splitstream-sdk-cli 0.1.0 or stellar-cli 28.1.0
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
