@@ -348,4 +348,12 @@ impl SplitStreamVault {
         let reserved = storage::get_reserved_total(&env).unwrap_or(i128::MAX);
         on_hand.saturating_sub(reserved)
     }
+
+    /// Earliest ledger timestamp at which the pending sweep can execute
+    /// (`requested_at + SWEEP_TIMELOCK_SECS`), or `None` when no request is
+    /// pending (never requested, cancelled, or executed). Read-only: no
+    /// storage writes and no TTL bump.
+    pub fn get_next_sweep_at(env: Env) -> Option<u64> {
+        sweep::get_next_sweep_at(&env)
+    }
 }

@@ -708,6 +708,56 @@ mod fixed_vesting_sweep {
             Err(Ok(SplitStreamError::InvalidAmount))
         );
     }
+
+    #[test]
+    fn next_sweep_at_is_none_without_a_pending_request() {
+        let t = setup();
+        assert_eq!(t.client().get_next_sweep_at(), None);
+    }
+
+    #[test]
+    fn next_sweep_at_equals_requested_at_plus_timelock_at_boundary() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &1_000);
+        assert_eq!(
+            t.client().get_next_sweep_at(),
+            Some(1_000_000 + SWEEP_TIMELOCK_SECS)
+        );
+
+        // One second before the reported timestamp the sweep is still locked.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Exactly at the reported timestamp the sweep executes and clears.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.client().get_next_sweep_at(), None);
+    }
+
+    #[test]
+    fn next_sweep_at_is_none_after_cancel_and_tracks_overwrite() {
+        let t = setup();
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &1_000);
+        t.env.ledger().set_timestamp(1_000_000 + 10);
+        t.client().request_sweep(&t.admin, &2_000);
+        assert_eq!(
+            t.client().get_next_sweep_at(),
+            Some(1_000_000 + 10 + SWEEP_TIMELOCK_SECS)
+        );
+
+        t.client().cancel_sweep();
+        assert_eq!(t.client().get_next_sweep_at(), None);
+    }
 }
 mod solvency {
     use super::*;
