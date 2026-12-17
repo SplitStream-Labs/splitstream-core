@@ -166,6 +166,11 @@ pub fn get_cycle_info(env: &Env, cycle_id: u64) -> Option<CycleInfo> {
         .get::<DataKey, CycleInfo>(&DataKey::CycleData(cycle_id))
 }
 
+/// Root-only read used by clients that only need the Merkle root.
+pub fn get_cycle_root(env: &Env, cycle_id: u64) -> Option<soroban_sdk::BytesN<32>> {
+    get_cycle_info(env, cycle_id).map(|info| info.root)
+}
+
 /// Write a cycle and extend its TTL in the same call.
 pub fn set_cycle_info(env: &Env, cycle_id: u64, info: &CycleInfo) {
     let key = DataKey::CycleData(cycle_id);

@@ -151,27 +151,13 @@ state-changing call returns `NotInitialized` (code 1).
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
 
-## Dependency policy (cargo-deny)
+## Storage layout
 
-`deny.toml` is the licence, advisory and source policy: allowed licences are
-Apache-2.0-compatible (Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib,
-Unicode-3.0); unknown registries and git sources are denied (documented
-exception path: `allow-git` with a reviewed entry and reason); yanked crates are
-denied; wildcard dependencies are denied and multiple versions are reported.
-CI runs `cargo deny check` in the `deny` job. Update the policy and
-`docs/developer-guide.md` together when adding an allowed licence.
+The [contract reference storage table](contract-reference.md#storage-layout-table)
+lists every `DataKey` variant, its instance or persistent storage type, its
+writers and its TTL constant. Treat the keys as frozen ABI.
 
-## Reproducible wasm builds
+## Event schema
 
-`release.yml` builds the wasm twice with clean target directories
-(`/tmp/build1`, `/tmp/build2`) using the same runner, Rust toolchain and pinned
-`stellar-cli` 28.1.0, then compares the SHA-256 hashes. A mismatch fails the job
-and names `splitstream_vault.wasm`. The expected hash is published with the
-release asset and in the release notes. To reproduce locally:
-
-```bash
-rm -rf /tmp/r1 /tmp/r2
-CARGO_TARGET_DIR=/tmp/r1 stellar contract build --package splitstream-vault
-CARGO_TARGET_DIR=/tmp/r2 stellar contract build --package splitstream-vault
-sha256sum /tmp/r1/wasm32v1-none/release/splitstream_vault.wasm /tmp/r2/wasm32v1-none/release/splitstream_vault.wasm
-```
+Indexers should read the [event schema table](contract-reference.md#event-schema-for-indexers).
+Topic names are frozen ABI; payload fields and order are documented there.
