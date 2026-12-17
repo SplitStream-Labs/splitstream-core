@@ -45,7 +45,7 @@ mod test;
 use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
 
 pub use crate::errors::SplitStreamError;
-pub use crate::types::{CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{AvailableFundsBreakdown, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -70,6 +70,7 @@ impl SplitStreamVault {
         storage::set_admin(&env, &admin);
         storage::set_oracle(&env, &oracle);
         storage::set_token(&env, &token);
+        storage::set_schema_version(&env, storage::CURRENT_SCHEMA_VERSION);
         storage::bump_instance(&env);
 
         env.events().publish(
@@ -155,6 +156,10 @@ impl SplitStreamVault {
         let admin = storage::get_admin(&env)?;
         admin.require_auth();
         storage::bump_instance(&env);
+
+        if storage::is_cycle_retired(&env, cycle_id) {
+            return Err(SplitStreamError::CycleRetired);
+        }
 
         let mut cycle =
             storage::get_cycle_info(&env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
@@ -262,6 +267,60 @@ impl SplitStreamVault {
         sweep::cancel_sweep(&env)
     }
 
+    /// Admin-only, idempotent schema migration. Rejects a stored version newer
+    /// than this contract supports.
+    pub fn migrate(env: Env) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        let from = storage::get_schema_version(&env);
+        if from > storage::CURRENT_SCHEMA_VERSION {
+            return Err(SplitStreamError::UnsupportedSchemaVersion);
+        }
+        if from == storage::CURRENT_SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Step 0 -> 1: old deployments had no SchemaVersion key; the marker is
+        // sufficient because all v1 keys were already present.
+        storage::set_schema_version(&env, storage::CURRENT_SCHEMA_VERSION);
+        env.events().publish(
+            (
+                Symbol::new(&env, "schema_migrated"),
+                from,
+                storage::CURRENT_SCHEMA_VERSION,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
+    /// Retire an unclaimed cycle after the grace period. Retired cycles can
+    /// never be claimed or replaced; balances and totals are untouched.
+    pub fn retire_cycle(env: Env, cycle_id: u64) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        if storage::is_cycle_retired(&env, cycle_id) {
+            return Err(SplitStreamError::CycleRetired);
+        }
+        let cycle =
+            storage::get_cycle_info(&env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
+        if cycle.claims_started {
+            return Err(SplitStreamError::ClaimsAlreadyStarted);
+        }
+        let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
+        if elapsed < types::RETIREMENT_GRACE_SECS {
+            return Err(SplitStreamError::RetirementGracePeriodActive);
+        }
+
+        storage::set_cycle_retired(&env, cycle_id);
+        env.events()
+            .publish((Symbol::new(&env, "cycle_retired"), cycle_id), ());
+        Ok(())
+    }
+
     // ── View functions (read-only, no auth) ────────────────────────────────
 
     /// Claimable pull-payment balance for a contributor.
@@ -299,6 +358,34 @@ impl SplitStreamVault {
         storage::get_vesting_reserved(&env)
     }
 
+    /// Read-only breakdown of `get_available_funds()`: on-hand balance,
+    /// credited balances, vesting reserved and the resulting free amount.
+    /// All arithmetic saturates.
+    pub fn get_available_funds_breakdown(env: Env) -> AvailableFundsBreakdown {
+        let on_hand = match storage::get_token(&env) {
+            Ok(token) => soroban_sdk::token::TokenClient::new(&env, &token)
+                .balance(&env.current_contract_address()),
+            Err(_) => 0,
+        };
+        let credited = storage::get_credited_total(&env);
+        let reserved = storage::get_vesting_reserved(&env);
+        let available = on_hand
+            .saturating_sub(credited)
+            .saturating_sub(reserved)
+            .max(0);
+        AvailableFundsBreakdown {
+            on_hand,
+            credited,
+            reserved,
+            available,
+        }
+    }
+
+    /// Whether a sweep request is pending. Returns false before initialize.
+    pub fn has_sweep_pending(env: Env) -> bool {
+        storage::has_sweep_request(&env)
+    }
+
     /// Token balance the vault actually controls: credited balances plus
     /// vesting liability are excluded, so this is the most `execute_sweep`
     /// can move. Floored at zero, since an under-funded vault owes more than
@@ -311,6 +398,6 @@ impl SplitStreamVault {
         let on_hand = soroban_sdk::token::TokenClient::new(&env, &token)
             .balance(&env.current_contract_address());
         let reserved = storage::get_reserved_total(&env).unwrap_or(i128::MAX);
-        on_hand.saturating_sub(reserved)
+        on_hand.saturating_sub(reserved).max(0)
     }
 }

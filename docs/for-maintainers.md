@@ -165,3 +165,16 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Schema migrations
+
+`initialize` writes `DataKey::SchemaVersion = 1`. `migrate()` is admin-only and
+idempotent: it maps a missing marker (version 0) to version 1 and emits
+`schema_migrated(0, 1)`, does nothing when already at 1, and rejects a stored
+version above 1 with `UnsupportedSchemaVersion` (20). Keep migration steps
+small and document each from/to version in `docs/upgrades.md`. `SchemaVersion`
+lives in instance storage, so its size and TTL are part of the instance entry.
+
+The breakdown behind `get_available_funds()` is available from
+`get_available_funds_breakdown()` (`on_hand`, `credited`, `reserved`,
+`available`); use it when investigating a sweep shortfall.

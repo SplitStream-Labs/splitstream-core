@@ -92,6 +92,11 @@ boundaries:
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
 
+The admin can retire a cycle only after a 30-day grace period
+(`RETIREMENT_GRACE_SECS`) and only when `claims_started` is false. The admin
+cannot retire a cycle that has claims, and a retired cycle can never be claimed
+or replaced.
+
 ## Known considerations
 
 - `distribute_fixed` is oracle-gated only (the SDK has no caller-introspection

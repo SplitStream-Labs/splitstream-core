@@ -56,3 +56,20 @@ pub struct SweepRequestData {
     /// measured from this instant.
     pub requested_at: u64,
 }
+
+/// Breakdown behind `get_available_funds()`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AvailableFundsBreakdown {
+    /// Token balance the vault holds.
+    pub on_hand: i128,
+    /// Outstanding pull-payment balances (`CreditedTotal`).
+    pub credited: i128,
+    /// Outstanding vesting liability (`VestingReserved`).
+    pub reserved: i128,
+    /// `max(0, on_hand - credited - reserved)`.
+    pub available: i128,
+}
+
+/// Grace period after `posted_at` before an unclaimed cycle can be retired.
+pub const RETIREMENT_GRACE_SECS: u64 = 2_592_000; // 30 days

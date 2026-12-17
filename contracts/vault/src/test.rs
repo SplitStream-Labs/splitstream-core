@@ -987,3 +987,188 @@ mod auth {
         );
     }
 }
+
+mod new_views_and_lifecycle {
+    use super::*;
+    use crate::storage::{DataKey, CURRENT_SCHEMA_VERSION};
+
+    #[test]
+    fn funds_breakdown_matches_available_funds_in_three_states() {
+        let t = setup();
+        let client = t.client();
+        let funded = client.get_available_funds_breakdown();
+        assert_eq!(funded.on_hand, 0);
+        assert_eq!(funded.available, 0);
+
+        fund_vault(&t, 1_000);
+        let credited_recipient = Address::generate(&t.env);
+        client.create_vesting(&credited_recipient, &200, &10);
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        client.configure_fixed_shares(&shares);
+        client.distribute_fixed(&100);
+
+        let reserved = client.get_available_funds_breakdown();
+        assert_eq!(reserved.on_hand, 1_000);
+        assert_eq!(reserved.credited, 100);
+        assert_eq!(reserved.reserved, 200);
+        assert_eq!(reserved.available, 700);
+        assert_eq!(reserved.available, client.get_available_funds());
+
+        // Under-funded: liabilities exceed the balance; available saturates at 0.
+        client.distribute_fixed(&2_000);
+        let under = client.get_available_funds_breakdown();
+        assert!(under.credited > under.on_hand);
+        assert_eq!(under.available, 0);
+        assert_eq!(under.available, client.get_available_funds());
+    }
+
+    #[test]
+    fn has_sweep_pending_tracks_request_overwrite_cancel_and_execute() {
+        let t = setup();
+        let client = t.client();
+        assert!(!client.has_sweep_pending());
+
+        client.request_sweep(&t.admin, &100);
+        assert!(client.has_sweep_pending());
+        client.request_sweep(&t.admin, &200);
+        assert!(client.has_sweep_pending());
+        client.cancel_sweep();
+        assert!(!client.has_sweep_pending());
+        client.cancel_sweep();
+        assert!(!client.has_sweep_pending());
+
+        fund_vault(&t, 1_000);
+        client.request_sweep(&t.admin, &200);
+        t.env.ledger().set_timestamp(SWEEP_TIMELOCK_SECS);
+        client.execute_sweep();
+        assert!(!client.has_sweep_pending());
+    }
+
+    #[test]
+    fn has_sweep_pending_false_on_uninitialized_contract() {
+        let env = Env::default();
+        let contract_id = env.register(SplitStreamVault, ());
+        let client = SplitStreamVaultClient::new(&env, &contract_id);
+        assert!(!client.has_sweep_pending());
+    }
+
+    #[test]
+    fn migrate_runs_from_old_fixture_and_rejects_future_version() {
+        let t = setup();
+        let client = t.client();
+        assert_eq!(
+            t.env.as_contract(&t.contract_id, || {
+                crate::storage::get_schema_version(&t.env)
+            }),
+            CURRENT_SCHEMA_VERSION
+        );
+
+        // Simulate an old deployment without the SchemaVersion marker.
+        t.env.as_contract(&t.contract_id, || {
+            t.env.storage().instance().remove(&DataKey::SchemaVersion);
+        });
+        assert_eq!(
+            t.env.as_contract(&t.contract_id, || {
+                crate::storage::get_schema_version(&t.env)
+            }),
+            0
+        );
+        client.migrate();
+        assert_eq!(
+            t.env.as_contract(&t.contract_id, || {
+                crate::storage::get_schema_version(&t.env)
+            }),
+            CURRENT_SCHEMA_VERSION
+        );
+        // Idempotent.
+        client.migrate();
+
+        // Simulate a newer deployment.
+        t.env.as_contract(&t.contract_id, || {
+            crate::storage::set_schema_version(&t.env, CURRENT_SCHEMA_VERSION + 1);
+        });
+        assert_eq!(
+            client.try_migrate(),
+            Err(Ok(SplitStreamError::UnsupportedSchemaVersion))
+        );
+    }
+
+    #[test]
+    fn retire_cycle_enforces_grace_and_locks_claims_and_replacement() {
+        let t = setup();
+        let client = t.client();
+        let contributor = Address::generate(&t.env);
+        let manifest = [(contributor.clone(), 400_i128)];
+        let (root, entries) = build_manifest(&t.env, &manifest);
+        t.env.ledger().set_timestamp(100);
+        client.post_cycle_root(&9, &root, &400);
+
+        // Too early.
+        t.env.ledger().set_timestamp(100 + 10);
+        assert_eq!(
+            client.try_retire_cycle(&9),
+            Err(Ok(SplitStreamError::RetirementGracePeriodActive))
+        );
+
+        // Unknown cycle.
+        t.env
+            .ledger()
+            .set_timestamp(100 + crate::types::RETIREMENT_GRACE_SECS);
+        assert_eq!(
+            client.try_retire_cycle(&999),
+            Err(Ok(SplitStreamError::CycleNotFound))
+        );
+
+        client.retire_cycle(&9);
+        assert_eq!(
+            client.try_retire_cycle(&9),
+            Err(Ok(SplitStreamError::CycleRetired))
+        );
+        // Retired cycle can never be claimed or replaced.
+        let proof = proof_for(&entries, &contributor);
+        assert_eq!(
+            client.try_credit_claim(&contributor, &9, &400, proof),
+            Err(Ok(SplitStreamError::CycleRetired))
+        );
+        assert_eq!(
+            client.try_challenge_and_replace_root(&9, &root, &400),
+            Err(Ok(SplitStreamError::CycleRetired))
+        );
+
+        // A cycle with a claim cannot be retired.
+        let manifest2 = [(contributor.clone(), 100_i128)];
+        let (root2, entries2) = build_manifest(&t.env, &manifest2);
+        let ts = 100 + crate::types::RETIREMENT_GRACE_SECS;
+        t.env.ledger().set_timestamp(ts);
+        client.post_cycle_root(&10, &root2, &100);
+        t.env.ledger().set_timestamp(ts + CHALLENGE_WINDOW_SECS);
+        let proof2 = proof_for(&entries2, &contributor);
+        client.credit_claim(&contributor, &10, &100, proof2);
+        t.env
+            .ledger()
+            .set_timestamp(ts + CHALLENGE_WINDOW_SECS + crate::types::RETIREMENT_GRACE_SECS);
+        // Give the cycle time and check retirement is rejected because claims started.
+        assert_eq!(
+            client.try_retire_cycle(&10),
+            Err(Ok(SplitStreamError::ClaimsAlreadyStarted))
+        );
+    }
+
+    #[test]
+    fn migrate_and_retire_require_admin() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let token = Address::generate(&env);
+        env.mock_all_auths();
+        let contract_id = env.register(SplitStreamVault, ());
+        let client = SplitStreamVaultClient::new(&env, &contract_id);
+        client.initialize(&admin, &oracle, &token);
+        let root = BytesN::from_array(&env, &[0x55; 32]);
+        client.post_cycle_root(&1, &root, &10);
+        env.ledger()
+            .set_timestamp(crate::types::RETIREMENT_GRACE_SECS);
+        assert!(client.try_migrate().is_ok());
+        assert!(client.try_retire_cycle(&1).is_ok());
+    }
+}

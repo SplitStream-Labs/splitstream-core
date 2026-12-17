@@ -6,7 +6,7 @@ renumbered.
 
 ## Public functions
 
-22 public functions: 14 state-changing, 8 read-only views. Events are emitted
+26 public functions: 16 state-changing, 10 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -26,6 +26,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the 72h timelock. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
 | `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady`, and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
 | `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. Bumps instance TTL. | `sweep_cancelled()`; only when a request existed |
+| `migrate` | admin | — | Idempotent schema migration from the stored `SchemaVersion` to `CURRENT_SCHEMA_VERSION` (1). Rejects a newer stored version with `UnsupportedSchemaVersion` (20). Bumps instance TTL. | `schema_migrated(from, to)` when a step runs |
+| `retire_cycle` | admin | `cycle_id: u64` | Retires an unclaimed cycle after `RETIREMENT_GRACE_SECS` (30 days) from `posted_at`. Rejects claims or a late retry with `CycleRetired` (21), and a cycle whose claims started with `ClaimsAlreadyStarted` (16). Does not change balances or totals. Bumps instance TTL. | `cycle_retired(cycle_id)` |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
 | `get_cycle_info` | none | `cycle_id: u64` → `Option<CycleInfo>` | `root`, `total_amount`, `posted_at`, `claims_started`, `replaced`. | — |
 | `has_claimed` | none | `cycle_id: u64, contributor: Address` → `bool` | Whether this contributor has claimed for this cycle. | — |
@@ -34,6 +36,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
+| `get_available_funds_breakdown` | none | — → `AvailableFundsBreakdown` | Struct with `on_hand`, `credited`, `reserved` and `available` (= max(0, on_hand - credited - reserved)); all arithmetic saturates. | — |
+| `has_sweep_pending` | none | — → `bool` | True while a sweep request is pending; false after execute/cancel or before initialize. | — |
 
 Notes:
 
@@ -80,6 +84,9 @@ Notes:
 | 17 | `NoVestingSchedule` | The contributor has no vesting schedule to claim against. |
 | 18 | `InsufficientFreeFunds` | The sweep would take funds reserved for credited balances or vesting. |
 | 19 | `CycleTotalExceeded` | Claims for this cycle would exceed the posted `total_amount`. |
+| 20 | `UnsupportedSchemaVersion` | Stored schema version is newer than this contract supports. | Do not downgrade the contract; use the matching wasm. |
+| 21 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. |
+| 22 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -123,10 +130,12 @@ pub enum DataKey {
     FixedShares,                  // persistent
     Vesting(Address),             // persistent
     SweepRequest,                 // persistent
+    SchemaVersion,                // instance
+    CycleRetired(u64),            // persistent
 }
 ```
 
-**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`.
+**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`, `SchemaVersion`.
 Small, always needed, and read by nearly every call. Bumped to
 `INSTANCE_TTL_LEDGERS = 6_311_520` (~1 year at 5s ledgers) via
 `storage::bump_instance`, from every state-changing function.
