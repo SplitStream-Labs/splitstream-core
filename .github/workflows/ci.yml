@@ -12,6 +12,7 @@ env:
   # CI matches the one used for the Testnet deployment. SDK 28 refuses to
   # produce a contract artifact under a CLI older than 25.2.0.
   STELLAR_CLI_VERSION: 28.1.0
+  STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
 
 jobs:
   ci:
@@ -49,6 +50,11 @@ jobs:
           curl -sL -o /tmp/stellar-cli.tar.gz \
             "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 
+      - name: Verify stellar-cli checksum
+        if: steps.stellar_cache.outputs.cache-hit != 'true'
+        run: |
+          echo "${STELLAR_CLI_SHA256}  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+
       - name: Install stellar-cli (prebuilt binary)
         run: |
           tar xzf /tmp/stellar-cli.tar.gz -C /tmp
@@ -71,3 +77,27 @@ jobs:
       # separately so regressions in the deployable artifact fail CI.
       - name: stellar contract build
         run: stellar contract build --package splitstream-vault
+
+  python-scripts:
+    name: python script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: run script tests
+        run: python3 -m unittest discover -s scripts -v
+
+  dependency-review:
+    name: dependency review
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
