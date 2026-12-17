@@ -316,6 +316,23 @@ state-changing call returns `NotInitialized` (code 1).
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
 
+## Contract version
+
+`get_version()` is a read-only view returning the compile-time constant
+`CONTRACT_VERSION` (`u32`) from `contracts/vault/src/types.rs`, packed as
+`major << 16 | minor << 8 | patch`. The current version is `0.1.0`, which packs
+to `256` (`0x0001_00`).
+
+**Bump rule:** any ABI change — a new or changed entry point, event topic,
+error variant or storage key — must bump `CONTRACT_VERSION` in the same commit
+as `contracts/vault/Cargo.toml`'s `version`, per the release checklist in the
+[maintainer guide](for-maintainers.md#release-checklist). The `test::version`
+tests assert both the literal packed value and that it matches
+`CARGO_PKG_VERSION`, so a manifest/constant mismatch fails CI.
+
+The view touches no storage and bumps no TTL; SDKs, indexers and auditors can
+call it on any deployed vault to identify the code it runs.
+
 ## Storage layout
 
 The [contract reference storage table](contract-reference.md#storage-layout-table)

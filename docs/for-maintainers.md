@@ -405,6 +405,34 @@ Operational checklist:
 7. A second `set_oracle` call before step 4 simply overwrites the pending new
    oracle and emits another `oracle_changed(current, newer)`.
 
+## Release checklist
+
+Use this for every release that changes the contract:
+
+1. **Version bump in the same commit as any ABI change.** Update
+   `CONTRACT_VERSION` in `contracts/vault/src/types.rs` (packed
+   `major << 16 | minor << 8 | patch`) together with `version` in
+   `contracts/vault/Cargo.toml`. Additive changes bump the minor (or patch)
+   component; breaking changes bump the major. The `test::version` suite fails
+   if the constant and `Cargo.toml` disagree, and asserts the literal packed
+   value — update that literal in the same commit.
+2. **Docs.** Record the public-surface change under `[Unreleased]` in
+   `CHANGELOG.md` and update `docs/contract-reference.md` (functions, events,
+   errors, storage layout). Add any new error variant row so
+   `scripts/check_error_docs.py` stays green.
+3. **Gates, all green before tagging:**
+   `cargo check --all-targets`, `cargo test --all-targets`,
+   `cargo clippy --all-targets -- -D warnings`,
+   `stellar contract build --package splitstream-vault`, and
+   `python3 scripts/malware_scan.py --strict`.
+4. **Tag `vX.Y.Z`.** The release workflow builds the wasm twice to confirm
+   reproducibility, attests provenance and publishes
+   `splitstream_vault.wasm` plus its sha256.
+5. **Deploy and smoke-test** with `get_version` (must return the new packed
+   value), `get_fixed_shares`, `get_available_funds` and `get_sweep_request`,
+   then update the deployed-address tables in the README and contract
+   reference.
+
 ## Recovering from a lapsed instance TTL
 
 Every state-changing entry point calls `storage::bump_instance`, which extends
