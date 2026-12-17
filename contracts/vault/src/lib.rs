@@ -274,6 +274,13 @@ impl SplitStreamVault {
         storage::get_cycle_info(&env, cycle_id)
     }
 
+    /// Merkle root of a cycle's payout manifest, or `None` when the cycle has
+    /// not been posted. Matches `get_cycle_info(cycle_id).root` before and
+    /// after a replacement.
+    pub fn get_cycle_root(env: Env, cycle_id: u64) -> Option<BytesN<32>> {
+        storage::get_cycle_root(&env, cycle_id)
+    }
+
     /// Whether a contributor has already claimed for a cycle.
     pub fn has_claimed(env: Env, cycle_id: u64, contributor: Address) -> bool {
         storage::get_cycle_claimed(&env, cycle_id, &contributor)

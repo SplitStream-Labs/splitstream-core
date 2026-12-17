@@ -57,6 +57,12 @@ verification — treat it as a breaking protocol change.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
 
+## Malware scan allowlist
+
+The scanner reads `.malware-scan-allowlist`. Add an entry only for a reviewed
+finding, in the form `path:rule # reason`, and explain the exception in the PR.
+Do not allowlist directories or add an entry without a reason.
+
 ## Testing
 
 - One test module per feature in `test.rs`: deposit/pull-payment claims,
