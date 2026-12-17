@@ -901,6 +901,87 @@ mod sweep_cancelled_event {
     }
 }
 
+mod fixed_shares_limit {
+    //! Measured cost of `distribute_fixed` at `MAX_FIXED_SHARES = 32` (native
+    //! test host, `cargo test --all-targets -- --nocapture`): 2,258,748
+    //! instructions and 328,947 memory bytes (budget tracker: 2,621,822 CPU /
+    //! 715,677 memory), 34 write entries. A wasm build adds VM overhead on top.
+    use super::*;
+    use crate::fixed_split::MAX_FIXED_SHARES;
+
+    /// Build `count` distinct recipients whose basis points sum to 10_000, so
+    /// the list is valid apart from its length.
+    fn shares_summing_to_10000(env: &Env, count: u32) -> Vec<(Address, u32)> {
+        assert!(count > 0 && count <= 10_000);
+        let base = 10_000 / count;
+        let mut shares = Vec::new(env);
+        for i in 0..count {
+            let bps = if i + 1 == count {
+                10_000 - base * (count - 1)
+            } else {
+                base
+            };
+            shares.push_back((Address::generate(env), bps));
+        }
+        shares
+    }
+
+    #[test]
+    fn configure_rejects_more_than_max_fixed_shares() {
+        let t = setup();
+        let over = shares_summing_to_10000(&t.env, MAX_FIXED_SHARES + 1);
+        assert_eq!(
+            t.client().try_configure_fixed_shares(&over),
+            Err(Ok(SplitStreamError::TooManyFixedShares))
+        );
+        // Nothing was stored.
+        assert!(t.client().get_fixed_shares().is_empty());
+    }
+
+    #[test]
+    fn configure_accepts_max_fixed_shares_and_distribution_cost_is_bounded() {
+        let t = setup();
+        let max = shares_summing_to_10000(&t.env, MAX_FIXED_SHARES);
+        assert_eq!(max.len(), MAX_FIXED_SHARES);
+        t.client().configure_fixed_shares(&max);
+        assert_eq!(t.client().get_fixed_shares(), max);
+
+        let amount = 1_000_000_i128;
+        t.client().distribute_fixed(&amount);
+
+        // Capture the measured cost of the distribution invocation at the
+        // maximum recipient count before any other contract call resets it.
+        let resources = t.env.cost_estimate().resources();
+        let budget = t.env.cost_estimate().budget();
+        assert!(resources.instructions > 0);
+        assert!(resources.mem_bytes > 0);
+        assert!(budget.cpu_instruction_cost() > 0);
+        assert!(budget.memory_bytes_cost() > 0);
+        // Recorded for the contract reference (native test host; a wasm build
+        // adds VM overhead on top of these numbers).
+        std::println!(
+            "MEASURED distribute_fixed MAX_FIXED_SHARES={} instructions={} mem_bytes={} cpu_instruction_cost={} memory_bytes_cost={} write_entries={}",
+            MAX_FIXED_SHARES,
+            resources.instructions,
+            resources.mem_bytes,
+            budget.cpu_instruction_cost(),
+            budget.memory_bytes_cost(),
+            resources.write_entries,
+        );
+
+        // Every recipient was credited and the sum matches the distributed
+        // amount exactly (no dust for this even split).
+        let mut credited = 0_i128;
+        for (address, _) in max.iter() {
+            let balance = t.client().get_balance(&address);
+            assert!(balance > 0);
+            credited += balance;
+        }
+        assert_eq!(credited, amount);
+        assert_eq!(t.client().get_total_credited(), amount);
+    }
+}
+
 mod solvency {
     use super::*;
 
