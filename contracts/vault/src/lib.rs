@@ -86,10 +86,14 @@ impl SplitStreamVault {
     }
 
     /// Deposit pooled funds into the vault from `from` via the token contract.
+    /// Rejected with `DepositsPaused` while the admin pause switch is on.
     pub fn deposit(env: Env, from: Address, amount: i128) -> Result<(), SplitStreamError> {
         let token = storage::get_token(&env)?;
         from.require_auth();
         storage::bump_instance(&env);
+        if storage::get_deposits_paused(&env) {
+            return Err(SplitStreamError::DepositsPaused);
+        }
         if amount <= 0 {
             return Err(SplitStreamError::InvalidAmount);
         }
@@ -261,6 +265,22 @@ impl SplitStreamVault {
     /// Cancel any pending sweep request (idempotent).
     pub fn cancel_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::cancel_sweep(&env)
+    }
+
+    /// Pause or resume new deposits (admin-gated incident switch). While
+    /// paused, `deposit` fails with `DepositsPaused`; claims, withdrawals,
+    /// vesting and sweeps keep working. Emits `deposits_paused_changed`.
+    pub fn set_deposits_paused(env: Env, paused: bool) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+        storage::set_deposits_paused(&env, paused);
+
+        env.events().publish(
+            (Symbol::new(&env, EVENT_DEPOSITS_PAUSED_CHANGED), paused),
+            (),
+        );
+        Ok(())
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────

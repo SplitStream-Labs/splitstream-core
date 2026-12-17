@@ -16,7 +16,9 @@ use soroban_sdk::{
 use crate::errors::SplitStreamError;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
-use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT};
+use crate::types::{
+    CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_DEPOSITS_PAUSED_CHANGED,
+};
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
@@ -759,6 +761,131 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().get_next_sweep_at(), None);
     }
 }
+mod deposits_paused {
+    use super::*;
+    use crate::storage::{DataKey, INSTANCE_TTL_LEDGERS};
+
+    #[test]
+    fn set_deposits_paused_toggles_deposit_and_emits_event() {
+        let t = setup();
+        t.sac().mint(&t.admin, &10_000);
+
+        t.client().set_deposits_paused(&true);
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), true)
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        assert_eq!(
+            t.client().try_deposit(&t.admin, &1_000),
+            Err(Ok(SplitStreamError::DepositsPaused))
+        );
+        assert_eq!(t.token_balance(&t.contract_id), 0);
+
+        t.client().set_deposits_paused(&false);
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), false)
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        t.client().deposit(&t.admin, &1_000);
+        assert_eq!(t.token_balance(&t.contract_id), 1_000);
+    }
+
+    #[test]
+    fn paused_flag_is_instance_storage_and_survives_a_bump() {
+        let t = setup();
+        t.client().set_deposits_paused(&true);
+
+        let flag = || {
+            t.env.as_contract(&t.contract_id, || {
+                t.env
+                    .storage()
+                    .instance()
+                    .get::<DataKey, bool>(&DataKey::DepositsPaused)
+            })
+        };
+        assert_eq!(flag(), Some(true));
+
+        let ttl_after_pause = t.env.as_contract(&t.contract_id, || {
+            t.env.storage().instance().get_ttl()
+        });
+        assert!(ttl_after_pause >= INSTANCE_TTL_LEDGERS);
+
+        // Extending the instance TTL (a bump) preserves the stored flag.
+        t.env.as_contract(&t.contract_id, || {
+            t.env.storage().instance().extend_ttl(
+                INSTANCE_TTL_LEDGERS,
+                INSTANCE_TTL_LEDGERS,
+            );
+        });
+        assert_eq!(flag(), Some(true));
+
+        // Another admin-gated call bumps the instance again; still paused.
+        t.client().request_sweep(&t.admin, &100);
+        assert_eq!(flag(), Some(true));
+        assert_eq!(
+            t.client().try_deposit(&t.admin, &100),
+            Err(Ok(SplitStreamError::DepositsPaused))
+        );
+    }
+
+    #[test]
+    fn paused_only_blocks_deposits_other_paths_keep_working() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.client().set_deposits_paused(&true);
+
+        // Vesting works while paused.
+        t.env.ledger().set_sequence_number(100);
+        t.client().create_vesting(&t.admin, &1_000, &100);
+        t.env.ledger().set_sequence_number(200);
+        assert_eq!(t.client().claim_vested(&t.admin), 1_000);
+        assert_eq!(t.token_balance(&t.admin), 1_000);
+
+        // Claims and withdrawals work while paused.
+        t.env.ledger().set_timestamp(1_000_000);
+        let (root, claims) = build_manifest(&t.env, &[(t.oracle.clone(), 400)]);
+        t.client().post_cycle_root(&1, &root, &400);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.oracle, &1, &400, proof_for(&claims, &t.oracle));
+        assert_eq!(t.client().get_balance(&t.oracle), 400);
+        t.client().withdraw(&t.oracle);
+        assert_eq!(t.token_balance(&t.oracle), 400);
+
+        // Sweeps work while paused.
+        t.client().request_sweep(&t.oracle, &2_000);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_400);
+
+        // Deposits are still rejected while paused.
+        assert_eq!(
+            t.client().try_deposit(&t.admin, &100),
+            Err(Ok(SplitStreamError::DepositsPaused))
+        );
+    }
+}
+
 mod solvency {
     use super::*;
 
@@ -1001,6 +1128,26 @@ mod auth {
         // execute_sweep with oracle auth fails.
         mock_one(&env, &contract_id, &oracle, "execute_sweep", vec![&env]);
         assert!(client.try_execute_sweep().is_err());
+    }
+
+    #[test]
+    fn set_deposits_paused_requires_admin_not_oracle() {
+        let (env, client, admin, oracle) = auth_env();
+        let contract_id = client.address.clone();
+        let args: Vec<Val> = (true,).into_val(&env);
+        // Oracle's auth must not authorize the admin-gated pause switch.
+        mock_one(
+            &env,
+            &contract_id,
+            &oracle,
+            "set_deposits_paused",
+            args.clone(),
+        );
+        assert!(client.try_set_deposits_paused(&true).is_err());
+
+        // Admin's auth authorizes it.
+        mock_one(&env, &contract_id, &admin, "set_deposits_paused", args);
+        client.set_deposits_paused(&true);
     }
 
     #[test]
