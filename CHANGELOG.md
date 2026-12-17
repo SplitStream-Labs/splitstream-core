@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans
+  the checkout for committed binaries, trojan-source Unicode controls, hidden
+  base64/hex payloads, pipe-to-shell downloads, `eval` on decoded data,
+  build-script network access, Python import hijacks, unpinned workflow actions
+  and miner artifacts. `.github/workflows/malware-scan.yml` runs it on push, on
+  pull requests (`--changed` against the base branch, with a
+  `malware-report` JSON artifact), weekly on `main`, and on manual dispatch;
+  rule classes and limits are documented in `docs/security-scanning.md`.
+  Developers must run `python3 scripts/malware_scan.py --strict` (or
+  `--changed origin/main` for a PR-only scan) before pushing and fix findings
+  rather than silencing them. A reviewed false positive is allowed only via a
+  `path:rule # reason` line in `.malware-scan-allowlist`, with the reason
+  explained in the PR; never allowlist a directory and keep the file empty
+  unless an entry was genuinely reviewed.
 - **Sweeps are capped at free funds.** `execute_sweep` now rejects any amount
   above `balance(vault) - CreditedTotal - VestingReserved` with the new
   `InsufficientFreeFunds` (18) error. Previously a 72-hour timelock only delayed

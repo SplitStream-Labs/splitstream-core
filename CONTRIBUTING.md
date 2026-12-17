@@ -65,6 +65,45 @@ no workflow warnings.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
 
+## Changelog format
+
+`CHANGELOG.md` follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
+and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The rules:
+
+- Keep `## [Unreleased]` at the top. Add every user-visible change (contract
+  behaviour, ABI, scripts, workflows, docs) as a bullet there in the same PR
+  that makes it.
+- Use the Keep a Changelog headings, in this order: `Added`, `Changed`,
+  `Deprecated`, `Removed`, `Fixed`, `Security`.
+- Match the existing bullet style: a short bold summary sentence, then the
+  detail (what changed, the error/event/constant name, and what a developer
+  must do, if anything).
+- Released sections are immutable. Never rewrite, reorder or delete entries
+  under a version that already has a date; corrections and follow-ups go under
+  `[Unreleased]`.
+- On release, rename `## [Unreleased]` to `## [x.y.z] - YYYY-MM-DD`, add the
+  new `[x.y.z]` compare link at the bottom, and leave a fresh empty
+  `## [Unreleased]` section.
+
+## Release checklist
+
+- [ ] Every change since the last tag is listed under `[Unreleased]` in
+      [CHANGELOG.md](CHANGELOG.md), following the
+      [changelog format](#changelog-format).
+- [ ] Rename `## [Unreleased]` to `## [x.y.z] - YYYY-MM-DD`, add the
+      `[x.y.z]` compare link at the bottom, and restore an empty
+      `## [Unreleased]` section.
+- [ ] `cargo check --all-targets`, `cargo test --all-targets`,
+      `cargo clippy --all-targets -- -D warnings` and
+      `stellar contract build --package splitstream-vault` pass.
+- [ ] `python3 scripts/malware_scan.py --strict` reports no errors and
+      `python3 scripts/check_error_docs.py` passes.
+- [ ] Tag `vX.Y.Z`; `.github/workflows/release.yml` reproduces the wasm,
+      attests provenance and publishes the artifact and its SHA-256.
+- [ ] Update the deployed address tables in the README and the contract
+      reference.
+
 ## Malware scan allowlist
 
 The scanner reads `.malware-scan-allowlist`. Add an entry only for a reviewed
