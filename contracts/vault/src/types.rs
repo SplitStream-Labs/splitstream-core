@@ -86,6 +86,31 @@ pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
 pub const EVENT_ADMIN_TRANSFER_STARTED: &str = "admin_transfer_started";
 pub const EVENT_ADMIN_TRANSFERRED: &str = "admin_transferred";
 
+/// Semantic version of the deployed vault contract.
+///
+/// `major` increments on breaking ABI changes, `minor` on backwards-compatible
+/// ABI additions and `patch` on implementation fixes with no ABI change. The
+/// value must match the `version` field in `contracts/vault/Cargo.toml`; both
+/// are bumped together in the same commit on any ABI change (see the release
+/// checklist in `docs/for-maintainers.md`).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractVersion {
+    /// Breaking ABI changes.
+    pub major: u32,
+    /// Backwards-compatible ABI additions.
+    pub minor: u32,
+    /// Fixes with no ABI change.
+    pub patch: u32,
+}
+
+/// Compile-time contract version (`0.1.0`, matching `contracts/vault/Cargo.toml`).
+pub const CONTRACT_VERSION: ContractVersion = ContractVersion {
+    major: 0,
+    minor: 1,
+    patch: 0,
+};
+
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1311,6 +1311,67 @@ mod oracle_rotation {
     }
 }
 
+mod contract_version {
+    use super::*;
+    use crate::types::{ContractVersion, CONTRACT_VERSION};
+
+    /// Parse the `version = "x.y.z"` field from the crate's Cargo.toml.
+    fn cargo_toml_version() -> ContractVersion {
+        let manifest = include_str!("../Cargo.toml");
+        let line = manifest
+            .lines()
+            .find(|l| l.trim_start().starts_with("version ="))
+            .expect("Cargo.toml declares a package version");
+        let raw = line
+            .split('"')
+            .nth(1)
+            .expect("version is a quoted string");
+        let mut parts = raw.split('.');
+        ContractVersion {
+            major: parts.next().expect("major").parse().expect("numeric major"),
+            minor: parts.next().expect("minor").parse().expect("numeric minor"),
+            patch: parts.next().expect("patch").parse().expect("numeric patch"),
+        }
+    }
+
+    #[test]
+    fn get_version_returns_the_contract_version_constant() {
+        let t = setup();
+        assert_eq!(t.client().get_version(), CONTRACT_VERSION);
+    }
+
+    #[test]
+    fn get_version_matches_cargo_toml() {
+        let t = setup();
+        let expected = cargo_toml_version();
+        // Fails if CONTRACT_VERSION / Cargo.toml drift apart.
+        assert_eq!(CONTRACT_VERSION, expected);
+        assert_eq!(t.client().get_version(), expected);
+        assert_eq!(expected.major, 0);
+        assert_eq!(expected.minor, 1);
+        assert_eq!(expected.patch, 0);
+    }
+
+    #[test]
+    fn get_version_is_read_only_and_needs_no_initialization() {
+        let env = Env::default();
+        let contract_id = env.register(SplitStreamVault, ());
+        let fresh = SplitStreamVaultClient::new(&env, &contract_id);
+
+        assert_eq!(fresh.get_version(), CONTRACT_VERSION);
+        assert!(env
+            .events()
+            .all()
+            .filter_by_contract(&contract_id)
+            .events()
+            .is_empty());
+        // The view takes no Env, so it cannot read or write storage: the
+        // uninitialized contract still has no admin entry.
+        let initialized = env.as_contract(&contract_id, || crate::storage::is_initialized(&env));
+        assert!(!initialized);
+    }
+}
+
 mod sweep_request_view {
     use super::*;
 

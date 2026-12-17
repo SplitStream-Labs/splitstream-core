@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Read-only `get_version() -> ContractVersion` returning the compile-time
+  semantic contract version (`{ major, minor, patch }` from
+  `CONTRACT_VERSION`, currently `0.1.0`) with no storage access, no storage
+  write and no TTL bump. The constant is kept in lockstep with
+  `contracts/vault/Cargo.toml` by `test::contract_version::get_version_matches_cargo_toml`
+  and documented in the contract reference, developer guide and release
+  checklist.
 - Two-step admin handover: `transfer_admin(new_admin)` stores a pending admin in
   persistent storage (`PendingAdmin`, TTL extended) and emits
   `admin_transfer_started(current_admin, new_admin)`; `accept_admin()` requires

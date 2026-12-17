@@ -285,6 +285,31 @@ sweep state are never affected by an admin handover.
 - If the contract instance stops responding, see
   [Recovering from a lapsed instance TTL](#recovering-from-a-lapsed-instance-ttl).
 
+## Release checklist
+
+Use this for every release and whenever the contract ABI or storage changes.
+
+- [ ] `CONTRACT_VERSION` in `contracts/vault/src/types.rs` and `version` in
+      `contracts/vault/Cargo.toml` are bumped together in the same commit as the
+      ABI change (`major` for breaking, `minor` for additive functions or
+      events, `patch` for fixes). `get_version()` exposes the constant and
+      `test::contract_version::get_version_matches_cargo_toml` fails if the two
+      disagree.
+- [ ] `CHANGELOG.md` records every public-surface change.
+- [ ] Contract reference (`docs/contract-reference.md`) tables for functions,
+      events, errors and storage keys match the code, and
+      `python3 scripts/check_error_docs.py` passes.
+- [ ] Maintainer and developer docs are updated for new operations.
+- [ ] Local gates pass: `cargo check --all-targets`,
+      `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`,
+      `stellar contract build --package splitstream-vault`, and
+      `python3 -m unittest discover -s scripts -v`.
+- [ ] The deployable wasm is built with the pinned `stellar-cli` 28.1.0 and
+      within the size budget; for upgrades or storage changes follow
+      [the upgrade guide](upgrades.md).
+- [ ] The deployed address table is updated and a Testnet smoke test (including
+      `get_version`) is recorded.
+
 ## Recovering from a lapsed instance TTL
 
 Every state-changing entry point calls `storage::bump_instance`, which extends

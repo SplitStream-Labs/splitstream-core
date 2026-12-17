@@ -6,7 +6,7 @@ renumbered.
 
 ## Public functions
 
-23 public functions: 14 state-changing, 9 read-only views. Events are emitted
+29 public functions: 17 state-changing, 12 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -40,6 +40,27 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
+| `get_version` | none | — → `ContractVersion` | Compile-time semantic version `{ major, minor, patch }` from `CONTRACT_VERSION`; must match `contracts/vault/Cargo.toml` (test-enforced). No `Env`, no storage read/write, no TTL bump. | — |
+
+### Contract version
+
+`get_version()` returns a `ContractVersion { major, minor, patch }` built from
+the compile-time `CONTRACT_VERSION` constant in
+`contracts/vault/src/types.rs`:
+
+| Field | Bump when |
+|---|---|
+| `major` | Breaking ABI change (removed or renamed function, changed parameter or error discriminant). |
+| `minor` | Backwards-compatible ABI addition (new function, view or event). |
+| `patch` | Implementation fix with no ABI change. |
+
+`CONTRACT_VERSION` must equal the `version` field in
+`contracts/vault/Cargo.toml`; the test
+`test::contract_version::get_version_matches_cargo_toml` reads the manifest and
+fails on drift. Any ABI change bumps both in the same commit, per the
+[release checklist](for-maintainers.md#release-checklist). The current value is
+`0.1.0`. The view takes no `Env`, writes no storage, bumps no TTL and emits no
+event.
 
 ## Event schema for indexers
 
@@ -162,9 +183,10 @@ error.
 | Deploy tx | https://stellar.expert/explorer/testnet/tx/05486762036ebad10fb488e657fe4efaa625a5a1438b397e86ee09727a937592 |
 | `initialize` tx | https://stellar.expert/explorer/testnet/tx/fcf562b961ff3c6c240687eaf6d3546ae1c830d28abc60fa4d08f9af43262483 |
 
-This is the hardened revision. The ABI change is additive: the same 19
-functions plus three read-only views (22 total), with no signature or error
-renumbering. The earlier deployment at
+This is the hardened revision. ABI changes are additive: 29 public functions
+(17 state-changing, 12 read-only views), with no existing signature or error
+discriminant changed; a new error variant is appended at the end of the enum.
+The earlier deployment at
 `CCC2LP2LOYZOLA2JW4C4K7JMR3TRJZIKHDSQYSFJ3R3MCDJLVBT3PZOC` is superseded.
 
 One SEP-41 token per deployment, fixed at `initialize`.

@@ -46,7 +46,9 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddr
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{
+    ClaimContext, ContractVersion, CycleInfo, SweepRequestData, VestingData,
+};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -348,6 +350,15 @@ impl SplitStreamVault {
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────
+
+    /// Semantic version of the deployed contract code: `major`, `minor` and
+    /// `patch` from the compile-time `CONTRACT_VERSION` constant, which must
+    /// match `contracts/vault/Cargo.toml` (enforced by a test). It takes no
+    /// `Env`, performs no storage access, no storage write, no TTL bump and
+    /// emits no event.
+    pub fn get_version() -> ContractVersion {
+        CONTRACT_VERSION
+    }
 
     /// Claimable pull-payment balance for a contributor.
     pub fn get_balance(env: Env, contributor: Address) -> i128 {

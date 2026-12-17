@@ -33,6 +33,7 @@ storage compatibility limits.
 - [ ] Testnet dry run completed and recorded (tx hashes, contract id, wasm hash)
 - [ ] Affected client repos listed: splitstream-actions, splitstream-sdk-cli
 - [ ] `CHANGELOG.md` entry added
+- [ ] `CONTRACT_VERSION` and the `contracts/vault/Cargo.toml` `version` bumped together
 - [ ] ABI snapshot updated
 - [ ] `cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`, and `stellar contract build --package splitstream-vault` pass
 - [ ] Docs build and address table updated

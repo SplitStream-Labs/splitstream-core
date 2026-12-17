@@ -60,6 +60,26 @@ authorization suites. The `register`/`mock_auths` APIs have changed across SDK
 majors — check them against the pinned version. Tests are one module per feature
 in `contracts/vault/src/test.rs`.
 
+## Contract version
+
+`get_version()` returns the contract's semantic version as
+`ContractVersion { major, minor, patch }`, read from the compile-time
+`CONTRACT_VERSION` constant in `contracts/vault/src/types.rs`. It is a pure
+view: no `Env`, no storage read or write, no TTL bump and no event, so it can be
+called on any deployment at any time:
+
+```bash
+stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_version
+```
+
+The current version is `0.1.0`, matching `version` in
+`contracts/vault/Cargo.toml`. The test
+`test::contract_version::get_version_matches_cargo_toml` parses `Cargo.toml` and
+fails if the constant and manifest drift. Bump `CONTRACT_VERSION` and
+`Cargo.toml` together in the same commit for any ABI change — `major` for
+breaking changes, `minor` for additive ABI changes, `patch` for fixes — per the
+[release checklist](for-maintainers.md#release-checklist).
+
 ## Deployment
 
 Three steps: build, deploy, initialize.
