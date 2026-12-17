@@ -1,0 +1,85 @@
+name: Smoke test
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  STELLAR_CLI_VERSION: 28.1.0
+
+jobs:
+  smoke:
+    name: testnet smoke test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - name: Cache stellar-cli tarball
+        id: stellar_cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/stellar-cli.tar.gz
+          key: stellar-cli-${{ runner.os }}-${{ env.STELLAR_CLI_VERSION }}
+      - name: Download stellar-cli if cache missed
+        if: steps.stellar_cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sL -o /tmp/stellar-cli.tar.gz \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+      - name: Install stellar-cli
+        run: |
+          tar xzf /tmp/stellar-cli.tar.gz -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          cp /tmp/stellar "$HOME/.local/bin/stellar"
+          chmod +x "$HOME/.local/bin/stellar"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          stellar --version
+      - name: Build wasm
+        run: stellar contract build --package splitstream-vault
+      - name: Deploy and smoke test on Testnet
+        id: smoke
+        env:
+          TESTNET_SECRET: ${{ secrets.TESTNET_SMOKE_SECRET }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          IDENTITY="smoke"
+          stellar keys generate "$IDENTITY" --secret-key "$TESTNET_SECRET" 2>/dev/null || true
+          NETWORK="testnet"
+          WASM="target/wasm32v1-none/release/splitstream_vault.wasm"
+          HASH=$(stellar contract upload --wasm "$WASM" --source "$IDENTITY" --network "$NETWORK")
+          CONTRACT=$(stellar contract deploy --wasm-hash "$HASH" --source "$IDENTITY" --network "$NETWORK")
+          echo "contract_id=$CONTRACT" >> "$GITHUB_OUTPUT"
+          echo "wasm_hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "Deployed contract: $CONTRACT"
+          echo "Wasm hash: $HASH"
+      - name: Write run summary
+        if: always()
+        run: |
+          echo "## Smoke test" >> "$GITHUB_STEP_SUMMARY"
+          echo "- contract id: ${{ steps.smoke.outputs.contract_id }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- wasm hash: ${{ steps.smoke.outputs.wasm_hash }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "The test contract is abandoned (not cleaned up)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Open tracking issue on failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = 'Smoke test failed on main';
+            const body = 'The post-merge Testnet smoke test failed. See run: ' + context.serverUrl + '/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['ci', 'smoke-test'],
+            });
+EOF

@@ -166,19 +166,32 @@ Two things to know before sweeping:
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
 
-## Release checklist
+## Recovering from a lapsed instance TTL
 
-1. Version bump: update the package version in `contracts/vault/Cargo.toml`
-   and add the release entry to `CHANGELOG.md`. Maintainer confirms.
-2. Update the ABI snapshot (if present) and run `cargo test --workspace`,
-   `cargo clippy --all-targets -- -D warnings`, and
-   `stellar contract build --package splitstream-vault`. CI proves these.
-3. Record the wasm SHA-256 hash and update the Testnet address table in
-   `README.md` and `docs/contract-reference.md`. Maintainer confirms.
-4. Deploy to Testnet with `stellar contract deploy --wasm <hash> --network testnet`,
-   then initialize with the admin, oracle and token addresses and run the
-   smoke calls (`get_available_funds`, `get_fixed_shares`, `get_total_credited`).
-   Deployment tx hashes prove the steps.
-5. Build the docs (`mkdocs build`) and check links with the docs workflow.
-6. Announce the release, update the address table and publish the wasm hash.
-   Maintainer confirms.
+Every state-changing entry point calls `storage::bump_instance`, which extends
+the contract instance and code TTL to `INSTANCE_TTL_LEDGERS` (6,311,520
+ledgers, about one year at 5 seconds per ledger). A lapsed instance makes
+every entry point unreachable. The test
+`cycle_root_and_ttl::every_state_change_refreshes_the_instance_ttl` checks
+that the bump is present on every state change.
+
+Recovery on Testnet:
+
+1. Check whether the contract still responds:
+   `stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_fixed_shares`
+2. If the instance expired, extend it with the Soroban RPC or a restore
+   transaction using `stellar contract extend` against the vault contract ID.
+   Restore the contract instance and code entries before calling any state
+   change.
+3. Confirm the read works again with `get_fixed_shares` and `get_available_funds`.
+4. Re-run the sweep/claims checks if the lapse happened during an operation.
+
+Persistent entries (`CycleData`, `CycleClaimed`, `Balance`, `FixedShares`,
+`Vesting`, `SweepRequest`, `CycleClaimedTotal`) have their own TTL of
+`PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
+independently. If a persistent entry lapses, its accounting data is lost; no
+entry in this contract archives expired data. Monitor TTL headroom for the
+instance and for active cycles, especially before the 24-hour challenge window
+or a 72-hour sweep timelock. Run this Testnet exercise on a rehearsal vault
+before relying on it: let a test entry lapse, restore it, and confirm
+`get_cycle_info` and `get_balance` return the expected values.

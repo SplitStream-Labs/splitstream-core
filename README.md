@@ -78,7 +78,21 @@ repo's `main` on every change:
 | [splitstream-actions](https://splitstream-labs.github.io/splitstream-core/actions/introduction/) | The GitHub→chain bridge and the payout-manifest format. |
 | [splitstream-sdk-cli](https://splitstream-labs.github.io/splitstream-core/sdk-cli/introduction/) | The SDK and CLI reference for contributors and maintainers. |
 
-## Quick Start
+## Verify a release wasm before deploying
+
+Release wasm artifacts carry a Sigstore build-provenance attestation (no
+long-lived signing key) and a published SHA-256 hash. Verify both before
+deploying:
+
+```bash
+gh attestation verify splitstream_vault.wasm --repo SplitStream-Labs/splitstream-core
+sha256sum -c splitstream_vault.wasm.sha256
+```
+
+The hash, commit SHA and CI run id are recorded in the release notes and
+recoverable from the attestation. Reproduce the hash locally with the commands
+in the developer guide.
+
 
 Rust 1.91+ is required (the `wasm32v1-none` target). Pinned SDK:
 `soroban-sdk = "28.0.0"`, built with `stellar-cli` 28.1.0 (do not use release
@@ -94,6 +108,7 @@ cargo clippy --all-targets -- -D warnings
 # Deployable wasm — build with stellar-cli, never `cargo build` for the crate
 stellar contract build --package splitstream-vault
 # artifact: target/wasm32v1-none/release/splitstream_vault.wasm (~20 KB)
+# size budget: 25600 bytes (CI fails above this)
 ```
 
 CI (`.github/workflows/ci.yml`) runs `cargo check`, `cargo test`,

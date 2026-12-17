@@ -1,6 +1,7 @@
 [workspace]
 members = ["contracts/vault"]
 resolver = "2"
+exclude = ["fuzz"]
 
 [workspace.package]
 edition = "2021"
