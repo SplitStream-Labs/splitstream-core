@@ -72,6 +72,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
   memory in the SDK test estimator.
  `set_oracle(new_oracle)` swaps the oracle key in
+- Two-step admin handover: `transfer_admin(new_admin)` stores a pending admin
+  in persistent storage (TTL extended) and emits
+  `admin_transfer_started(current_admin, new_admin)`; `accept_admin()` requires
+  the pending admin's signature, swaps `Admin`, clears the pending entry and
+  emits `admin_transfer_accepted(old_admin, new_admin)`. The old admin keeps its
+  powers until the accept call, a second `transfer_admin` overwrites the pending
+  address, and accepting with nothing pending returns the new appended
+  `NoPendingAdmin` (20) error.
+- Admin-gated oracle rotation: `set_oracle(new_oracle)` swaps the oracle key in
   instance storage and emits `oracle_changed(old_oracle, new_oracle)`. The old
   oracle's `post_cycle_root` and `distribute_fixed` calls fail authorization
   immediately, the new oracle can post for unposted cycles right away, and

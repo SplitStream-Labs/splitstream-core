@@ -7,6 +7,7 @@ renumbered.
 ## Public functions
 
 29 public functions: 16 state-changing, 13 read-only views. Events are emitted
+28 public functions: 17 state-changing, 11 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -14,6 +15,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 |---|---|---|---|---|
 | `initialize` | admin | `admin: Address, oracle: Address, token: Address` | One-time setup. Stores admin, oracle and the SEP-41 token in instance storage; bumps instance TTL. | `initialized(admin, oracle, token)` |
 | `set_oracle` | admin | `new_oracle: Address` | Rotates the oracle (CI relay) key. The old oracle's `post_cycle_root` and `distribute_fixed` calls fail authorization immediately; the new oracle can post and distribute immediately. Cycles, balances and sweep state are untouched. Bumps instance TTL. | `oracle_changed(old_oracle, new_oracle)` |
+| `transfer_admin` | admin | `new_admin: Address` | Starts a two-step admin handover. Stores `new_admin` as the pending admin in persistent storage (`PendingAdmin`, TTL bumped); a second call overwrites the pending value. The current admin keeps all powers until `accept_admin`. Bumps instance TTL. | `admin_transfer_started(current_admin, new_admin)` |
+| `accept_admin` | pending admin | — | Requires the pending admin's signature, swaps `Admin` to it, clears `PendingAdmin` and bumps the instance TTL. Rejects with `NoPendingAdmin` (20) when no transfer is pending. | `admin_transfer_accepted(old_admin, new_admin)` |
 | `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
 | `post_cycle_root` | oracle | `cycle_id: u64, root: BytesN<32>, total_amount: i128` | Posts a cycle's manifest root. One post per cycle; rejects a repeat with `CycleAlreadyPosted`. Starts the challenge window at the current ledger timestamp. | `cycle_posted(cycle_id, root, total_amount)` with data payload `posted_at` (the topic fields are unchanged, so existing readers keep working) |
 | `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window) and the [SDK edge cases](protocol-mechanics.md#dispute-window-edge-cases-for-sdk-authors). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
@@ -137,6 +140,8 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | `sweep_cancelled` | `to, amount` | none | `cancel_sweep` (only when a request existed; emitted after the request is cleared) |
 | `sweep_timelock_changed` | `old, new` | none | `set_sweep_timelock` |
 | `oracle_changed` | `old_oracle, new_oracle` | none | `set_oracle` |
+| `admin_transfer_started` | `current_admin, new_admin` | none | `transfer_admin` |
+| `admin_transfer_accepted` | `old_admin, new_admin` | none | `accept_admin` |
 
 Example: decode `claim_credited` with the SDK by matching the topic tuple and
 reading the topic fields:
@@ -175,6 +180,12 @@ Notes:
   instructions and ~0.72MB memory in the SDK test estimator (see
   `distribute_fixed_at_max_recipients_cost_is_bounded`), well inside the
   transaction budget.
+  `set_oracle`, `transfer_admin`, `accept_admin`, `deposit`, `post_cycle_root`,
+  `challenge_and_replace_root`, `credit_claim`, `withdraw`,
+  `configure_fixed_shares`, `distribute_fixed`, `admin_distribute_fixed`,
+  `create_vesting`, `claim_vested`, `request_sweep`, `execute_sweep`,
+  `cancel_sweep`. A lapsed instance makes every entry point
+  unreachable, including reads, so no hot path may skip the bump.
 - `get_available_funds` reads the token contract and needs `Token` to be set;
   before `initialize` it returns `0`.
 - `get_total_credited` and `get_vesting_reserved` are the liability ledger the
@@ -193,6 +204,8 @@ site uses the constant. Topic strings are frozen ABI:
 `EVENT_VESTING_CREATED`, `EVENT_VESTED_CLAIMED`, `EVENT_SWEEP_REQUESTED`,
 `EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`,
 `EVENT_SWEEP_TIMELOCK_CHANGED`, `EVENT_ORACLE_CHANGED`.
+`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`, `EVENT_ORACLE_CHANGED`,
+`EVENT_ADMIN_TRANSFER_STARTED`, `EVENT_ADMIN_TRANSFER_ACCEPTED`.
 
 Example client check: `get_claim_context(1, contributor)` returns `root`,
 `claims_open`, `claimed` and `balance` in one simulation. Before this view a
@@ -202,6 +215,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 ## Errors
 
 `SplitStreamError` has 22 variants. Variants 1–22 are the complete enum.
+`SplitStreamError` has 20 variants. Variants 1–20 are the complete enum.
 
 | Code | Variant | Meaning |
 |---|---|---|
@@ -230,6 +244,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. |
 | 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. |
 | 25 | `DuplicateRecipient` | `configure_fixed_shares` repeats a recipient address. | Remove the duplicate entry. |
+| 20 | `NoPendingAdmin` | `accept_admin` was called with no pending admin transfer. |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -300,6 +315,7 @@ pub enum DataKey {
     SchemaVersion,                // instance
     CycleRetired(u64),            // persistent
     SweepTimelock,                // instance
+    PendingAdmin,                 // persistent
 }
 ```
 
@@ -332,6 +348,7 @@ TTL additions:
 ## Error troubleshooting
 
 `SplitStreamError` discriminants 1-21 are frozen ABI.
+`SplitStreamError` discriminants 1-20 are frozen ABI.
 
 | Code | Variant | Cause | Action | Owner |
 |---|---|---|---|---|
@@ -359,6 +376,7 @@ TTL additions:
 | 22 | `UnsupportedSchemaVersion` | Stored schema version is newer than this contract supports. | Do not downgrade; use the matching wasm. | Maintainer |
 | 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. | Client |
 | 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. | Client |
+| 20 | `NoPendingAdmin` | `accept_admin` called with no pending transfer. | Call `transfer_admin` first. | Maintainer |
 
 The script `scripts/check_error_docs.py` checks this table covers every variant
 and discriminant in `contracts/vault/src/errors.rs`.
@@ -382,6 +400,8 @@ and discriminant in `contracts/vault/src/errors.rs`.
 | `FixedShares` | persistent | `configure_fixed_shares` | `PERSISTENT_TTL_LEDGERS` |
 | `Vesting(Address)` | persistent | `create_vesting`, `claim_vested` | `PERSISTENT_TTL_LEDGERS` |
 | `SweepRequest` | persistent | `request_sweep` (cleared by `execute_sweep`/`cancel_sweep`) | `PERSISTENT_TTL_LEDGERS` |
+| `SweepRequest` | persistent | `request_sweep`, `execute_sweep`, `cancel_sweep` | `PERSISTENT_TTL_LEDGERS` |
+| `PendingAdmin` | persistent | `transfer_admin` (set), `accept_admin` (clear) | `PERSISTENT_TTL_LEDGERS` |
 
 `SweepRequest` is persistent because the 72-hour timelock is longer than the
 temporary-storage maximum TTL (~17,280 ledgers, about one day on Mainnet). The

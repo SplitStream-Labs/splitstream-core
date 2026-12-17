@@ -129,6 +129,14 @@ lapsed instance is unreachable at all. `CycleData`, `CycleClaimed`,
 live in **persistent** storage; every write extends the entry TTL in the same
 call (`storage::bump_persistent`) — a missing `extend_ttl` is the classic
 Soroban bug where accounting silently expires.
+`Admin`, `Oracle`, `Token`, `CreditedTotal` and `VestingReserved` live in
+**instance** storage; the instance TTL is bumped on *every* state-changing
+entry point, not just the admin-gated ones, because a lapsed instance is
+unreachable at all. `CycleData`, `CycleClaimed`, `CycleClaimedTotal`,
+`Balance`, `FixedShares`, `Vesting`, `SweepRequest` and `PendingAdmin` live in
+**persistent** storage; every write extends the entry TTL in the same call
+(`storage::bump_persistent`) — a missing `extend_ttl` is the classic Soroban bug
+where accounting silently expires.
 
 `CreditedTotal` and `VestingReserved` are the vault's **liability ledger**: they
 track everything it owes contributors (outstanding pull-payment balances plus
@@ -142,6 +150,8 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 |---|---|---|
 | `initialize(admin, oracle, token)` | admin | One-time setup; stores admin/oracle/SEP-41 token. |
 | `set_oracle(new_oracle)` | admin | Rotates the oracle (CI relay) key; emits `oracle_changed`. |
+| `transfer_admin(new_admin)` | admin | Proposes a new admin (two-step handover); emits `admin_transfer_started`. Old admin keeps its powers until accept. |
+| `accept_admin()` | pending admin | Completes the handover, swaps `Admin`, clears the pending entry; emits `admin_transfer_accepted`. |
 | `deposit(from, amount)` | from | Pulls `amount` of the token into the vault. |
 | `post_cycle_root(cycle_id, root, total_amount)` | oracle | Posts a payout-manifest root; one post per cycle. |
 | `challenge_and_replace_root(cycle_id, new_root, new_total_amount)` | admin | Replaces the root within the dispute window (once). |

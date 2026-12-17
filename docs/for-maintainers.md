@@ -332,6 +332,43 @@ Two things to know before sweeping:
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
 
+## Rotating the admin key (two-step transfer)
+
+```rust
+transfer_admin(new_admin: Address)   // admin auth
+accept_admin()                       // pending-admin auth
+```
+
+Admin handover is deliberately two steps so a typo in the new address cannot
+hand the vault to an unusable key: `transfer_admin` only *proposes* the
+successor, and the role moves only when that successor signs `accept_admin`.
+
+| Step | Behavior |
+|---|---|
+| `transfer_admin(new_admin)` | Admin-gated. Stores `new_admin` in persistent storage (`PendingAdmin`, TTL extended ~31 days). Emits `admin_transfer_started(current_admin, new_admin)`. Bumps instance TTL. |
+| `transfer_admin` again | The current admin may overwrite the pending address; only the latest pending admin can accept. Emits a fresh `admin_transfer_started`. |
+| `accept_admin()` | Requires the pending admin's signature. Swaps `Admin`, clears `PendingAdmin`, bumps instance TTL, emits `admin_transfer_accepted(old_admin, new_admin)`. |
+| `accept_admin()` with nothing pending | `NoPendingAdmin` (20). |
+| Before accept | The old admin keeps every power; the pending admin has none. |
+| After accept | The old admin loses every power; the pending admin is the admin. |
+
+Operational checklist:
+
+1. Confirm the new admin identity controls its key and can sign a transaction
+   against the vault.
+2. From the current admin call `transfer_admin(new_admin)` and verify the
+   `admin_transfer_started(old_admin, new_admin)` event.
+3. Optionally verify the old admin still operates the vault (for example
+   `configure_fixed_shares`) between the two steps.
+4. From the new admin identity call `accept_admin()` and verify the
+   `admin_transfer_accepted(old_admin, new_admin)` event.
+5. Confirm the old admin is rejected by an admin-gated call (for example
+   `configure_fixed_shares` or `request_sweep`) and the new admin succeeds.
+6. Complete the handover within the persistent TTL (~31 days, `PERSISTENT_TTL_LEDGERS`
+   ledgers); if the pending entry lapses, re-run `transfer_admin`.
+7. Update the deployed admin address in the README and contract reference, and
+   record the two tx hashes in the operations log.
+
 ## Rotating the oracle key
 
 ```rust
@@ -389,7 +426,7 @@ Recovery on Testnet:
 4. Re-run the sweep/claims checks if the lapse happened during an operation.
 
 Persistent entries (`CycleData`, `CycleClaimed`, `Balance`, `FixedShares`,
-`Vesting`, `SweepRequest`, `CycleClaimedTotal`) have their own TTL of
+`Vesting`, `SweepRequest`, `CycleClaimedTotal`, `PendingAdmin`) have their own TTL of
 `PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
 independently. If a persistent entry lapses, its accounting data is lost; no
 entry in this contract archives expired data. Monitor TTL headroom for the

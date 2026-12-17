@@ -48,14 +48,10 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
-    /// Schema version of this deployment — instance storage.
-    SchemaVersion,
-    /// True once a cycle has been retired — persistent storage.
-    CycleRetired(u64),
-    /// Configured sweep timelock in seconds — instance storage.
-    SweepTimelock,
     /// Minimum deposit in token units — instance storage (default 0).
     MinDeposit,
+    /// Pending admin from a two-step handover — persistent storage.
+    PendingAdmin,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -120,6 +116,32 @@ pub fn get_admin(env: &Env) -> Result<Address, SplitStreamError> {
 
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&DataKey::Admin, admin);
+}
+
+/// Pending admin from an in-progress two-step transfer, if any.
+pub fn get_pending_admin(env: &Env) -> Option<Address> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, Address>(&DataKey::PendingAdmin)
+}
+
+/// Store the pending admin and extend its TTL in the same call.
+pub fn set_pending_admin(env: &Env, admin: &Address) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::PendingAdmin, admin);
+    bump_persistent(env, &DataKey::PendingAdmin);
+}
+
+/// Clear any pending admin entry; returns true if one existed.
+pub fn clear_pending_admin(env: &Env) -> bool {
+    let key = DataKey::PendingAdmin;
+    if env.storage().persistent().has(&key) {
+        env.storage().persistent().remove(&key);
+        true
+    } else {
+        false
+    }
 }
 
 pub fn get_oracle(env: &Env) -> Result<Address, SplitStreamError> {

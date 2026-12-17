@@ -79,7 +79,16 @@ boundaries:
   requests/executes/cancels sweeps. A compromised admin key cannot instantly
   drain the pool: sweeps are subject to a 72-hour timelock, and the admin
   cannot override the oracle's dispute window (root replacement is admin-only
-  but bounded by the 24h window and one-replacement rule).
+  but bounded by the 24h window and one-replacement rule). The admin role is
+  itself transferable through a two-step handover: `transfer_admin(new_admin)`
+  proposes a successor (emitting `admin_transfer_started`) and only
+  `accept_admin()` signed by that pending admin swaps `Admin` (emitting
+  `admin_transfer_accepted`) and clears the pending entry. Until the accept
+  call, the old admin keeps every power and the pending admin has none, so a
+  typo in the target address cannot hand the vault to an unusable key. A
+  compromised admin key can still start a transfer, but the attacker cannot
+  complete it without the new address's signature, and indexers can monitor
+  `admin_transfer_started` for unexpected proposals.
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
   challengeable by the admin for 24h before any claim can extract funds. If the
@@ -88,6 +97,9 @@ boundaries:
   and distribution authorization in the same transaction. See
   the [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook)
   for custody, rotation and incident response.
+  and distribution authorization in the same transaction. Note that a
+  compromised admin key can also rotate the oracle, so monitor `oracle_changed`
+  events and treat the admin key as the root of trust.
 - **Contributors** — can only claim what they can prove against the stored
   root, once per cycle, and can only withdraw their own credited balance.
 
@@ -120,6 +132,12 @@ boundaries:
 11. **No entry point can be bricked by a lapsed instance TTL** — every
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
+12. **Key rotations are explicit, evented and staged.** `set_oracle` swaps the
+    oracle in one admin-gated call and emits `oracle_changed`; the admin role
+    only moves after the pending admin signs `accept_admin`, and emits
+    `admin_transfer_started` / `admin_transfer_accepted`. The old keys keep or
+    lose their powers atomically with the swap, and the pending admin lives in
+    persistent storage with its TTL extended.
 
 ### Invariants mapped to code and tests
 
@@ -136,6 +154,8 @@ boundaries:
 | 9 | No over-payment per cycle | `claims.rs::credit_claim` | `solvency::claims_are_capped_at_the_posted_cycle_total` | Tested |
 | 10 | Integer basis-point math, no unbounded loops | `fixed_split.rs::internal_distribute_fixed` | `fixed_vesting_sweep::distribute_fixed_credits_basis_point_shares` | Tested |
 | 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #86 (long-idle TTL test) | Gap |
+| 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #159/#160 (TTL exercise) | Gap |
+| 12 | Key rotations are explicit, evented and staged | `lib.rs::set_oracle`, `lib.rs::transfer_admin`, `lib.rs::accept_admin` | `auth::set_oracle_requires_admin_not_oracle`, `auth::accept_admin_requires_pending_admin_and_swaps_powers`, `admin_transfer::accept_admin_swaps_admin_clears_pending_and_emits_event` | Tested |
 
 ## Known considerations
 
@@ -144,6 +164,8 @@ boundaries:
   trust anchor — its key should be held by the CI system with appropriate
   controls. Custody, rotation and leak response are in the
   [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook).
+  controls, and rotated with `set_oracle` if it is ever compromised or the
+  relay moves.
 - Vesting rewards are paid directly from the vault's token balance rather than
   credited to a pull-payment balance, so a vesting claim relies on the vault
   holding the funds. `get_available_funds` and `get_vesting_reserved` expose the
