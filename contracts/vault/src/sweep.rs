@@ -125,17 +125,27 @@ pub(crate) fn set_sweep_timelock(env: &Env, secs: u64) -> Result<(), SplitStream
 }
 
 /// Cancel any pending sweep request. Idempotent — no error when none is
-/// pending, and no event is emitted because no state changes.
+/// pending, and no event is emitted because no state changes. When a request
+/// existed, emits `sweep_cancelled(to, amount)` with the discarded recipient
+/// and amount, only after the request has been cleared.
 pub(crate) fn cancel_sweep(env: &Env) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
     storage::bump_instance(env);
 
-    let cleared = storage::clear_sweep_request(env);
-    storage::clear_sweep_unlock_at(env);
-    if cleared {
-        env.events()
-            .publish((Symbol::new(env, EVENT_SWEEP_CANCELLED),), ());
+    let pending = storage::get_sweep_request(env).ok();
+    if storage::clear_sweep_request(env) {
+        storage::clear_sweep_unlock_at(env);
+        if let Some(request) = pending {
+            env.events().publish(
+                (
+                    Symbol::new(env, EVENT_SWEEP_CANCELLED),
+                    request.to.clone(),
+                    request.amount,
+                ),
+                (),
+            );
+        }
     }
     Ok(())
 }

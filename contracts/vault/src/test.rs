@@ -835,6 +835,72 @@ mod sweep_timelock_config {
         assert_eq!(t.token_balance(&t.oracle), 3_000);
     }
 }
+mod sweep_cancelled_event {
+    use super::*;
+    use crate::types::EVENT_SWEEP_CANCELLED;
+
+    #[test]
+    fn cancel_sweep_emits_discarded_recipient_and_amount() {
+        let t = setup();
+        t.client().request_sweep(&t.oracle, &100);
+        // Overwrite so the event must report the latest pending request.
+        t.client().request_sweep(&t.admin, &250);
+        t.client().cancel_sweep();
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_SWEEP_CANCELLED),
+                        t.admin.clone(),
+                        250_i128,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        // The request is gone, so it can never execute after the cancel.
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+    }
+
+    #[test]
+    fn cancel_with_no_pending_request_succeeds_and_emits_nothing() {
+        let t = setup();
+        // Never had a request.
+        t.client().cancel_sweep();
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+
+        // Request, cancel (emits once), then cancel again (emits nothing).
+        t.client().request_sweep(&t.oracle, &100);
+        t.client().cancel_sweep();
+        t.client().cancel_sweep();
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+    }
+}
+
 mod solvency {
     use super::*;
 
