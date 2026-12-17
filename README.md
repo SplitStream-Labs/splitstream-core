@@ -210,6 +210,16 @@ These are deliberate, documented decisions (each noted in its commit message):
   `"cycle_root_replaced"`) via the (deprecated-but-supported)
   `Events::publish` API, preserving the frozen topic names from the spec.
 
+## Security
+
+SplitStreamVault is **unaudited** pre-audit software. For vulnerabilities, use
+the [private security advisory](https://github.com/SplitStream-Labs/splitstream-core/security/advisories/new)
+channel described in [SECURITY.md](SECURITY.md) — do not open a public issue.
+Every push and pull request runs the repository
+[malware scan](SECURITY.md#repository-malware-scan); the
+[audit-readiness status](SECURITY.md#audit-status) records the current review
+state. See [SECURITY.md](SECURITY.md) for the full threat model.
+
 ## Contributing
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the

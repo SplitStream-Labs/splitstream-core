@@ -165,3 +165,42 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Testnet state snapshot script
+
+`scripts/testnet_snapshot.sh` creates or reuses a Testnet rehearsal vault:
+initializes it, deposits, posts cycle 1, creates a vesting schedule and queues a
+sweep, then prints a JSON summary of every address and id. Required variables:
+`VAULT_ID` (or `DEPLOY_WASM=1` to deploy first), `ADMIN_IDENTITY`,
+`ORACLE_IDENTITY`, optional `TOKEN_ID`. It always uses `--network testnet` and
+refuses to run without Testnet identities. It refuses to initialize a vault
+that already answers a view call.
+
+## Key-rotation drill
+
+No production key is used; run only on Testnet with dedicated rehearsal
+identities.
+
+1. Create fresh Testnet identities `admin-new` and `oracle-new`; record old and
+   new public addresses.
+2. Oracle check: call `post_cycle_root` with `oracle-new` and confirm it is
+   rejected while the stored oracle is `oracle-old`. (The current contract has
+   no oracle-rotation entry point.)
+3. Admin handover check: `admin-new` calls `set_min_deposit`/`retire_cycle` and
+   is rejected while `admin-old` is stored.
+4. Record the outputs in the table below and file gaps as issues linked from
+   this section.
+
+**Gap:** the contract has no admin/oracle rotation entry point, so on-chain
+rotation cannot complete until that feature exists. The drill above documents
+the expected rejection of old-key calls and the new-key success path once
+rotation is added.
+
+| Drill step | Command | Observed output | Status |
+|---|---|---|---|
+| Old oracle key fails | `post_cycle_root` with `oracle-old` after rotation | pending rotation entry point | Gap |
+| New oracle key succeeds | `post_cycle_root` with `oracle-new` after rotation | pending rotation entry point | Gap |
+| Admin handover | new admin calls admin-gated function | pending rotation entry point | Gap |
+
+Last rehearsed on: not yet on Testnet (blocked by missing rotation entry
+points; tracked as a gap in this runbook).

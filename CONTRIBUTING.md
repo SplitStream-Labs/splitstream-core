@@ -49,6 +49,15 @@ Proofs use the sorted-pair convention (each pair is hashed in ascending byte
 order), so left/right order never matters. Any change here breaks on-chain
 verification — treat it as a breaking protocol change.
 
+## Reviewing lockfile changes
+
+A PR that changes `Cargo.lock` must include a short review note: list new or
+updated crates, their authors/maintainers, whether they have a `build.rs`, the
+licence, and any network use. Attach `cargo tree --diff` or `cargo deny check`
+output when available. Call out any crate with `build.rs` or network use
+explicitly. Check the malware-scan output on the PR and record any exception
+with a reason in the PR. Keep the note short for routine bumps.
+
 ## Git workflow
 
 - One commit per logical unit: one function, one type file, one test block.

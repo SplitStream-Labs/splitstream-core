@@ -150,3 +150,11 @@ state-changing call returns `NotInitialized` (code 1).
 - Bookkeeping is per-entry with a persistent TTL of `535_680` ledgers (~31 days
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
+
+## Lockfile change review
+
+When `Cargo.lock` changes, follow the lockfile review process in
+[CONTRIBUTING.md](../CONTRIBUTING.md#reviewing-lockfile-changes): list new or
+updated crates and authors, flag `build.rs` or network use, record licences,
+attach `cargo tree --diff` or `cargo deny check` output, and review the malware
+scan result.
