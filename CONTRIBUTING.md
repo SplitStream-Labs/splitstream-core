@@ -49,14 +49,13 @@ Proofs use the sorted-pair convention (each pair is hashed in ascending byte
 order), so left/right order never matters. Any change here breaks on-chain
 verification — treat it as a breaking protocol change.
 
-## Reviewing lockfile changes
+## Workflow action pinning
 
-A PR that changes `Cargo.lock` must include a short review note: list new or
-updated crates, their authors/maintainers, whether they have a `build.rs`, the
-licence, and any network use. Attach `cargo tree --diff` or `cargo deny check`
-output when available. Call out any crate with `build.rs` or network use
-explicitly. Check the malware-scan output on the PR and record any exception
-with a reason in the PR. Keep the note short for routine bumps.
+Every GitHub Action in `.github/workflows/` must be pinned to a full 40-character
+commit SHA with a trailing comment naming the version, for example
+`uses: actions/checkout@3d3c42... # v7`. Dependabot's `github-actions` ecosystem
+keeps the SHAs current. `python3 scripts/malware_scan.py --strict` must report
+no workflow warnings.
 
 ## Git workflow
 
@@ -65,6 +64,12 @@ with a reason in the PR. Keep the note short for routine bumps.
 - Conventional commits: `type(scope): description`, e.g.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
+
+## Malware scan allowlist
+
+The scanner reads `.malware-scan-allowlist`. Add an entry only for a reviewed
+finding, in the form `path:rule # reason`, and explain the exception in the PR.
+Do not allowlist directories or add an entry without a reason.
 
 ## Testing
 
@@ -77,3 +82,7 @@ with a reason in the PR. Keep the note short for routine bumps.
   replacement.
 - Run `cargo test --workspace` and keep `cargo clippy --all-targets` clean
   before opening a PR.
+
+## Stale policy
+
+Issues are marked stale after 90 days and closed after 120 days.

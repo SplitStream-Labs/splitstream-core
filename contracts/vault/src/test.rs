@@ -7,14 +7,16 @@
 #![cfg(test)]
 
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::Instance as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+    },
     token, vec, Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
-use crate::types::CHALLENGE_WINDOW_SECS;
+use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT};
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
@@ -152,7 +154,12 @@ mod deposit_claims {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, "deposit"), t.admin.clone(), 1_000_i128).into_val(&t.env),
+                    (
+                        Symbol::new(&t.env, EVENT_DEPOSIT),
+                        t.admin.clone(),
+                        1_000_i128
+                    )
+                        .into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -985,5 +992,76 @@ mod auth {
             client.try_credit_claim(&admin, &1, &100, &proof),
             Err(Ok(SplitStreamError::InvalidProof))
         );
+    }
+}
+
+mod cycle_root_and_ttl {
+    use super::*;
+    use crate::storage::INSTANCE_TTL_LEDGERS;
+
+    #[test]
+    fn get_cycle_root_returns_none_unposted_and_matches_info() {
+        let t = setup();
+        let client = t.client();
+        assert_eq!(client.get_cycle_root(&1), None);
+
+        let root = BytesN::from_array(&t.env, &[0x11; 32]);
+        client.post_cycle_root(&1, &root, &1_000);
+        assert_eq!(client.get_cycle_root(&1), Some(root.clone()));
+        assert_eq!(client.get_cycle_info(&1).unwrap().root, root);
+
+        let new_root = BytesN::from_array(&t.env, &[0x22; 32]);
+        t.env.ledger().set_timestamp(10);
+        client.challenge_and_replace_root(&1, &new_root, &2_000);
+        assert_eq!(client.get_cycle_root(&1), Some(new_root.clone()));
+        assert_eq!(client.get_cycle_info(&1).unwrap().root, new_root);
+    }
+
+    #[test]
+    fn every_state_change_refreshes_the_instance_ttl() {
+        let t = setup();
+        let client = t.client();
+        let ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        fund_vault(&t, 10_000);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let root = BytesN::from_array(&t.env, &[0x33; 32]);
+        client.post_cycle_root(&7, &root, &100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        t.env.ledger().set_timestamp(1);
+        client.challenge_and_replace_root(&7, &root, &100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        client.configure_fixed_shares(&shares);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.distribute_fixed(&100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        client.create_vesting(&t.admin, &100, &10);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.claim_vested(&t.admin);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        client.request_sweep(&t.admin, &10);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.cancel_sweep();
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let contributor = Address::generate(&t.env);
+        let manifest = [(contributor.clone(), 100_i128)];
+        let (root2, entries) = build_manifest(&t.env, &manifest);
+        client.post_cycle_root(&8, &root2, &100);
+        t.env.ledger().set_timestamp(10 + CHALLENGE_WINDOW_SECS);
+        let proof = proof_for(&entries, &contributor);
+        client.credit_claim(&contributor, &8, &100, proof);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.withdraw(&contributor);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
     }
 }

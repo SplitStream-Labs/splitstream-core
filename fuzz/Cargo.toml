@@ -1,0 +1,26 @@
+[package]
+name = "splitstream-vault-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+soroban-sdk = { version = "29.0.1", features = ["testutils"] }
+splitstream-vault = { path = ".." }
+
+[[bin]]
+name = "verify_proof"
+path = "fuzz_targets/verify_proof.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claim_path"
+path = "fuzz_targets/claim_path.rs"
+test = false
+doc = false

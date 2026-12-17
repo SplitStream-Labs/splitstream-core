@@ -166,41 +166,32 @@ Two things to know before sweeping:
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
 
-## Testnet state snapshot script
+## Recovering from a lapsed instance TTL
 
-`scripts/testnet_snapshot.sh` creates or reuses a Testnet rehearsal vault:
-initializes it, deposits, posts cycle 1, creates a vesting schedule and queues a
-sweep, then prints a JSON summary of every address and id. Required variables:
-`VAULT_ID` (or `DEPLOY_WASM=1` to deploy first), `ADMIN_IDENTITY`,
-`ORACLE_IDENTITY`, optional `TOKEN_ID`. It always uses `--network testnet` and
-refuses to run without Testnet identities. It refuses to initialize a vault
-that already answers a view call.
+Every state-changing entry point calls `storage::bump_instance`, which extends
+the contract instance and code TTL to `INSTANCE_TTL_LEDGERS` (6,311,520
+ledgers, about one year at 5 seconds per ledger). A lapsed instance makes
+every entry point unreachable. The test
+`cycle_root_and_ttl::every_state_change_refreshes_the_instance_ttl` checks
+that the bump is present on every state change.
 
-## Key-rotation drill
+Recovery on Testnet:
 
-No production key is used; run only on Testnet with dedicated rehearsal
-identities.
+1. Check whether the contract still responds:
+   `stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_fixed_shares`
+2. If the instance expired, extend it with the Soroban RPC or a restore
+   transaction using `stellar contract extend` against the vault contract ID.
+   Restore the contract instance and code entries before calling any state
+   change.
+3. Confirm the read works again with `get_fixed_shares` and `get_available_funds`.
+4. Re-run the sweep/claims checks if the lapse happened during an operation.
 
-1. Create fresh Testnet identities `admin-new` and `oracle-new`; record old and
-   new public addresses.
-2. Oracle check: call `post_cycle_root` with `oracle-new` and confirm it is
-   rejected while the stored oracle is `oracle-old`. (The current contract has
-   no oracle-rotation entry point.)
-3. Admin handover check: `admin-new` calls `set_min_deposit`/`retire_cycle` and
-   is rejected while `admin-old` is stored.
-4. Record the outputs in the table below and file gaps as issues linked from
-   this section.
-
-**Gap:** the contract has no admin/oracle rotation entry point, so on-chain
-rotation cannot complete until that feature exists. The drill above documents
-the expected rejection of old-key calls and the new-key success path once
-rotation is added.
-
-| Drill step | Command | Observed output | Status |
-|---|---|---|---|
-| Old oracle key fails | `post_cycle_root` with `oracle-old` after rotation | pending rotation entry point | Gap |
-| New oracle key succeeds | `post_cycle_root` with `oracle-new` after rotation | pending rotation entry point | Gap |
-| Admin handover | new admin calls admin-gated function | pending rotation entry point | Gap |
-
-Last rehearsed on: not yet on Testnet (blocked by missing rotation entry
-points; tracked as a gap in this runbook).
+Persistent entries (`CycleData`, `CycleClaimed`, `Balance`, `FixedShares`,
+`Vesting`, `SweepRequest`, `CycleClaimedTotal`) have their own TTL of
+`PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
+independently. If a persistent entry lapses, its accounting data is lost; no
+entry in this contract archives expired data. Monitor TTL headroom for the
+instance and for active cycles, especially before the 24-hour challenge window
+or a 72-hour sweep timelock. Run this Testnet exercise on a rehearsal vault
+before relying on it: let a test entry lapse, restore it, and confirm
+`get_cycle_info` and `get_balance` return the expected values.

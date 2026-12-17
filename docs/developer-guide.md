@@ -151,10 +151,13 @@ state-changing call returns `NotInitialized` (code 1).
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
 
-## Lockfile change review
+## Storage layout
 
-When `Cargo.lock` changes, follow the lockfile review process in
-[CONTRIBUTING.md](../CONTRIBUTING.md#reviewing-lockfile-changes): list new or
-updated crates and authors, flag `build.rs` or network use, record licences,
-attach `cargo tree --diff` or `cargo deny check` output, and review the malware
-scan result.
+The [contract reference storage table](contract-reference.md#storage-layout-table)
+lists every `DataKey` variant, its instance or persistent storage type, its
+writers and its TTL constant. Treat the keys as frozen ABI.
+
+## Event schema
+
+Indexers should read the [event schema table](contract-reference.md#event-schema-for-indexers).
+Topic names are frozen ABI; payload fields and order are documented there.
