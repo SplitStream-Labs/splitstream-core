@@ -13,6 +13,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | Function | Auth | Parameters | Behavior | Event |
 |---|---|---|---|---|
 | `initialize` | admin | `admin: Address, oracle: Address, token: Address` | One-time setup. Stores admin, oracle and the SEP-41 token in instance storage; bumps instance TTL. | `initialized(admin, oracle, token)` |
+| `set_oracle` | admin | `new_oracle: Address` | Rotates the oracle (CI relay) key in instance storage. Emits `oracle_changed(old_oracle, new_oracle)` and bumps instance TTL. Existing cycles, balances and sweep state are untouched; the old oracle fails auth for `post_cycle_root` and `distribute_fixed`, and the new oracle can post immediately. | `oracle_changed(old_oracle, new_oracle)` |
 | `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
 | `post_cycle_root` | oracle | `cycle_id: u64, root: BytesN<32>, total_amount: i128` | Posts a cycle's manifest root. One post per cycle; rejects a repeat with `CycleAlreadyPosted`. Starts the challenge window at the current ledger timestamp. | `cycle_posted(cycle_id, root, total_amount)` |
 | `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
@@ -46,6 +47,7 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | Event topic | Topic fields | Data payload | Emitting function |
 |---|---|---|---|
 | `initialized` | `admin, oracle, token` | none | `initialize` |
+| `oracle_changed` | `old_oracle, new_oracle` | none | `set_oracle` |
 | `deposit` | `from, amount` | none | `deposit` |
 | `cycle_posted` | `cycle_id, root, total_amount` | none | `post_cycle_root` |
 | `cycle_root_replaced` | `cycle_id, new_root, new_total_amount` | none | `challenge_and_replace_root` |
@@ -78,8 +80,8 @@ Notes:
   `total_amount`, so a root whose leaves sum higher than the posted total cannot
   over-pay.
 - Instance TTL is bumped by every state-changing function: `initialize`,
-  `deposit`, `post_cycle_root`, `challenge_and_replace_root`, `credit_claim`,
-  `withdraw`, `configure_fixed_shares`, `distribute_fixed`,
+  `set_oracle`, `deposit`, `post_cycle_root`, `challenge_and_replace_root`,
+  `credit_claim`, `withdraw`, `configure_fixed_shares`, `distribute_fixed`,
   `admin_distribute_fixed`, `create_vesting`, `claim_vested`, `request_sweep`,
   `execute_sweep`, `cancel_sweep`. A lapsed instance makes every entry point
   unreachable, including reads, so no hot path may skip the bump.
@@ -103,7 +105,7 @@ site uses the constant. Topic strings are frozen ABI:
 `EVENT_CYCLE_ROOT_REPLACED`, `EVENT_CLAIM_CREDITED`, `EVENT_WITHDRAWN`,
 `EVENT_FIXED_SHARES_CONFIGURED`, `EVENT_FIXED_DISTRIBUTED`,
 `EVENT_VESTING_CREATED`, `EVENT_VESTED_CLAIMED`, `EVENT_SWEEP_REQUESTED`,
-`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`.
+`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`, `EVENT_ORACLE_CHANGED`.
 
 Example client check: `get_claim_context(1, contributor)` returns `root`,
 `claims_open`, `claimed` and `balance` in one simulation. Before this view a
@@ -242,7 +244,7 @@ and discriminant in `contracts/vault/src/errors.rs`.
 | DataKey variant | Storage type | Writer(s) | TTL constant |
 |---|---|---|---|
 | `Admin` | instance | `initialize` | `INSTANCE_TTL_LEDGERS` |
-| `Oracle` | instance | `initialize` | `INSTANCE_TTL_LEDGERS` |
+| `Oracle` | instance | `initialize`, `set_oracle` | `INSTANCE_TTL_LEDGERS` |
 | `Token` | instance | `initialize` | `INSTANCE_TTL_LEDGERS` |
 | `CreditedTotal` | instance | balance writes in `storage.rs` | `INSTANCE_TTL_LEDGERS` |
 | `VestingReserved` | instance | `create_vesting`, `claim_vested` | `INSTANCE_TTL_LEDGERS` |

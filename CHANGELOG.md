@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Admin-gated `set_oracle(new_oracle)` rotates the oracle (CI relay) key. It
+  emits `oracle_changed(old_oracle, new_oracle)`, bumps the instance TTL and
+  leaves existing cycles, balances and sweep state untouched; the old oracle's
+  `post_cycle_root` and `distribute_fixed` calls fail auth and the new oracle
+  can post immediately. Includes an operational checklist in
+  `docs/for-maintainers.md`.
 - Read-only `get_sweep_request() -> Option<SweepRequestData>` view returning the
   pending sweep's recipient (`to`), `amount` and stored `requested_at`, or
   `None` when nothing is pending (including after `cancel_sweep` and

@@ -139,6 +139,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | Function | Auth | Purpose |
 |---|---|---|
 | `initialize(admin, oracle, token)` | admin | One-time setup; stores admin/oracle/SEP-41 token. |
+| `set_oracle(new_oracle)` | admin | Rotates the oracle key; old key fails auth, new key can post immediately. |
 | `deposit(from, amount)` | from | Pulls `amount` of the token into the vault. |
 | `post_cycle_root(cycle_id, root, total_amount)` | oracle | Posts a payout-manifest root; one post per cycle. |
 | `challenge_and_replace_root(cycle_id, new_root, new_total_amount)` | admin | Replaces the root within the dispute window (once). |

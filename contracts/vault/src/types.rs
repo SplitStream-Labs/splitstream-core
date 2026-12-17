@@ -82,6 +82,7 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
 
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]

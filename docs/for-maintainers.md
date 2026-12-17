@@ -3,9 +3,49 @@
 The admin-facing operations that live in this contract. All of them are
 admin-gated except `distribute_fixed`, which is oracle-gated.
 
-The admin and oracle addresses are set once in `initialize` and cannot be
-changed: this contract has no rotation function for either key, and no function
-to change the settlement token. Treat both keys as permanent for a deployment.
+The admin and oracle addresses and the settlement token are set once in
+`initialize`. The oracle (CI relay) key can be rotated by the admin with
+`set_oracle` (see [Rotating the oracle key](#rotating-the-oracle-key)). The
+admin key is still permanent in this release, and there is no function to
+change the settlement token.
+
+## Rotating the oracle key
+
+```rust
+set_oracle(new_oracle: Address)   // admin auth
+```
+
+`set_oracle` replaces the oracle (CI relay) address stored in instance storage.
+It is admin-gated, bumps the instance TTL and emits
+`oracle_changed(old_oracle, new_oracle)`. Nothing else changes: existing
+cycles, credited balances and any pending sweep request are untouched.
+
+After rotation:
+
+- `post_cycle_root` and `distribute_fixed` require the new oracle's signature;
+  calls signed by the old oracle fail auth.
+- The new oracle can post for any cycle not yet posted immediately — there is
+  no timelock or activation delay.
+- The admin's powers and the settlement token are unchanged.
+
+Operational checklist:
+
+1. Generate the replacement oracle key pair in the CI secret store and note its
+   public address. Keep the old key available until step 5 succeeds.
+2. Confirm you hold the admin key (`set_oracle` is admin-only; the oracle cannot
+   rotate itself).
+3. Simulate `set_oracle(new_oracle)` with the admin source account against the
+   target network to catch a typo before submitting.
+4. Submit `set_oracle(new_oracle)` and confirm the transaction emits
+   `oracle_changed(old_oracle, new_oracle)` with the expected addresses.
+5. Confirm the new oracle can post the next unposted cycle (or call
+   `distribute_fixed`), and update the relay's CI secret to the new key.
+6. Confirm the old key is rejected (`post_cycle_root` now fails auth) and revoke
+   it in CI.
+7. Spot-check that `get_cycle_info` for an existing cycle, `get_balance` for a
+   contributor and `get_sweep_request()` still return their pre-rotation values.
+8. Rollback: if the new key is wrong or compromised, repeat steps 2–4 with
+   `set_oracle(old_oracle)` while the admin key is still held securely.
 
 ## Configuring fixed-share waterfalls
 

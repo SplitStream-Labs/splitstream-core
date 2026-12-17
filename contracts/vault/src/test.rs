@@ -993,6 +993,130 @@ mod auth {
             Err(Ok(SplitStreamError::InvalidProof))
         );
     }
+
+    #[test]
+    fn set_oracle_requires_admin_and_rotates_auth() {
+        let (env, client, admin, old_oracle) = auth_env();
+        let contract_id = client.address.clone();
+        let new_oracle = Address::generate(&env);
+
+        // The oracle cannot rotate itself: set_oracle is admin-gated.
+        let args: Vec<Val> = (new_oracle.clone(),).into_val(&env);
+        mock_one(&env, &contract_id, &old_oracle, "set_oracle", args.clone());
+        assert!(client.try_set_oracle(&new_oracle).is_err());
+
+        mock_one(&env, &contract_id, &admin, "set_oracle", args);
+        client.set_oracle(&new_oracle);
+
+        // Old oracle's post_cycle_root now fails auth.
+        let root = BytesN::from_array(&env, &[0x11; 32]);
+        let post_args: Vec<Val> = (1_u64, root.clone(), 1_000_i128).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &old_oracle,
+            "post_cycle_root",
+            post_args.clone(),
+        );
+        assert!(client.try_post_cycle_root(&1, &root, &1_000).is_err());
+
+        // New oracle can post for an unposted cycle immediately.
+        mock_one(
+            &env,
+            &contract_id,
+            &new_oracle,
+            "post_cycle_root",
+            post_args,
+        );
+        client.post_cycle_root(&1, &root, &1_000);
+
+        // distribute_fixed follows the rotated oracle key too.
+        let shares = vec![&env, (admin.clone(), 10_000_u32)];
+        mock_one(
+            &env,
+            &contract_id,
+            &admin,
+            "configure_fixed_shares",
+            (shares.clone(),).into_val(&env),
+        );
+        client.configure_fixed_shares(&shares);
+
+        let dist_args: Vec<Val> = (1_000_i128,).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &old_oracle,
+            "distribute_fixed",
+            dist_args.clone(),
+        );
+        assert!(client.try_distribute_fixed(&1_000).is_err());
+        mock_one(
+            &env,
+            &contract_id,
+            &new_oracle,
+            "distribute_fixed",
+            dist_args,
+        );
+        client.distribute_fixed(&1_000);
+        assert_eq!(client.get_balance(&admin), 1_000);
+    }
+}
+
+mod oracle_rotation {
+    use super::*;
+    use crate::types::EVENT_ORACLE_CHANGED;
+
+    #[test]
+    fn set_oracle_emits_event_and_keeps_existing_state() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let new_oracle = Address::generate(&t.env);
+
+        // Seed existing cycle, balance and sweep state before rotating.
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 400)]);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &400);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &400, proof_for(&claims, &t.admin));
+        t.client().request_sweep(&t.oracle, &1_000);
+
+        t.client().set_oracle(&new_oracle);
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_ORACLE_CHANGED),
+                        t.oracle.clone(),
+                        new_oracle.clone(),
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+
+        // Existing cycle, balance and sweep request are untouched.
+        let cycle = t.client().get_cycle_info(&1).unwrap();
+        assert_eq!(cycle.root, root);
+        assert_eq!(cycle.total_amount, 400);
+        assert!(cycle.claims_started);
+        assert_eq!(t.client().get_balance(&t.admin), 400);
+        let sweep = t.client().get_sweep_request().unwrap();
+        assert_eq!(sweep.to, t.oracle);
+        assert_eq!(sweep.amount, 1_000);
+
+        // The new oracle can post an unposted cycle immediately.
+        let root2 = BytesN::from_array(&t.env, &[0x55; 32]);
+        t.client().post_cycle_root(&2, &root2, &100);
+        assert_eq!(t.client().get_cycle_root(&2), Some(root2));
+    }
 }
 
 mod sweep_request_view {
@@ -1099,6 +1223,10 @@ mod cycle_root_and_ttl {
             t.env
                 .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
         };
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let new_oracle = Address::generate(&t.env);
+        client.set_oracle(&new_oracle);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
         fund_vault(&t, 10_000);
