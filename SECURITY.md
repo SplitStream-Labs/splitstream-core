@@ -32,10 +32,14 @@ vulnerability scanner does not see:
 
 Run it locally with `python3 scripts/malware_scan.py`; `--strict` makes
 warnings fail too. If a finding is legitimate, add a `path:rule` line with a
-reason to `.malware-scan-allowlist` and say why in the PR. Main is re-scanned
+reason to [`.malware-scan-allowlist`](.malware-scan-allowlist) and say why in
+the PR. The file documents the `path:rule # reason` format and starts empty. Main is re-scanned
 weekly by schedule. This scan does not replace `cargo audit` for known
 RustSec advisories, and it is not a substitute for the private reporting
 process above.
+
+If the contract instance TTL lapses, recover it before any other call. See
+[recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
 
 ## Audit status
 
@@ -103,10 +107,21 @@ boundaries:
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
 
-## Monitoring and bug bounty
+### Invariants mapped to code and tests
 
-- [Monitoring spec and alert thresholds](docs/monitoring.md)
-- [Bug bounty scope and reward policy](docs/security.md)
+| # | Invariant | Enforcing code | Test | Status |
+|---|---|---|---|---|
+| 1 | Root not claimable until 24h | `claims.rs::credit_claim` | `challenge_window::claim_rejected_until_window_elapses` | Tested |
+| 2 | Root never changes after claims start | `lib.rs::challenge_and_replace_root` | `challenge_window::replacement_rejected_after_claims_started` | Tested |
+| 3 | Dispute window never restarts | `lib.rs::challenge_and_replace_root` | `challenge_window::replace_within_window_overrides_root_and_keeps_posted_at` | Tested |
+| 4 | No double claims | `claims.rs::credit_claim`, `storage::CycleClaimed` | `deposit_claims::claim_rejects_double_claim` | Tested |
+| 5 | Withdraw zeroes before transfer | `claims.rs::withdraw`, `storage::take_balance` | `deposit_claims::claim_credits_balance_and_withdraw_pays_out` (reentrancy case: gap, see #152) | Partial |
+| 6 | Vesting re-creation preserves claimed | `vesting.rs::create_vesting` | `fixed_vesting_sweep::vesting_recreate_preserves_claimed`, `vesting_recreate_below_claimed_is_rejected` | Tested |
+| 7 | Liabilities tracked, not inferred | `storage.rs::add_balance`, `take_balance`, `adjust_vesting_reserved` | `solvency::credited_balances_are_reserved_against_sweeps`, `vesting_liability_is_reserved_against_sweeps` | Tested |
+| 8 | Sweep never strands a claim | `sweep.rs::execute_sweep` | `solvency::credited_balances_are_reserved_against_sweeps`, `vesting_liability_is_reserved_against_sweeps` | Tested |
+| 9 | No over-payment per cycle | `claims.rs::credit_claim` | `solvency::claims_are_capped_at_the_posted_cycle_total` | Tested |
+| 10 | Integer basis-point math, no unbounded loops | `fixed_split.rs::internal_distribute_fixed` | `fixed_vesting_sweep::distribute_fixed_credits_basis_point_shares` | Tested |
+| 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #159/#160 (TTL exercise) | Gap |
 
 ## Known considerations
 
@@ -122,3 +137,7 @@ boundaries:
   leave dust in the vault; it is swept or re-distributed in later cycles.
 - The challenge window and sweep timelock are measured in ledger **timestamps**
   (seconds), not ledger sequence numbers, per the spec.
+
+## Secret scanning
+
+gitleaks runs on push and pull requests via `.github/workflows/security.yml`.

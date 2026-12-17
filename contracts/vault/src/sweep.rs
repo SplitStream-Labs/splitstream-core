@@ -6,7 +6,9 @@ use soroban_sdk::{Address, Env, MuxedAddress, Symbol};
 
 use crate::errors::SplitStreamError;
 use crate::storage;
-use crate::types::SweepRequestData;
+use crate::types::{
+    SweepRequestData, EVENT_SWEEP_CANCELLED, EVENT_SWEEP_EXECUTED, EVENT_SWEEP_REQUESTED,
+};
 
 /// Timelock before a sweep can be executed, in seconds (72 hours).
 pub const SWEEP_TIMELOCK_SECS: u64 = 259_200;
@@ -30,7 +32,7 @@ pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(),
     storage::set_sweep_request(env, &request);
 
     env.events().publish(
-        (Symbol::new(env, "sweep_requested"), to.clone(), amount),
+        (Symbol::new(env, EVENT_SWEEP_REQUESTED), to.clone(), amount),
         (),
     );
     Ok(())
@@ -71,7 +73,7 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     env.events().publish(
         (
-            Symbol::new(env, "sweep_executed"),
+            Symbol::new(env, EVENT_SWEEP_EXECUTED),
             request.to.clone(),
             request.amount,
         ),
@@ -89,7 +91,7 @@ pub(crate) fn cancel_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     if storage::clear_sweep_request(env) {
         env.events()
-            .publish((Symbol::new(env, "sweep_cancelled"),), ());
+            .publish((Symbol::new(env, EVENT_SWEEP_CANCELLED),), ());
     }
     Ok(())
 }

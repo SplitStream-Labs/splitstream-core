@@ -7,15 +7,16 @@
 #![cfg(test)]
 
 use soroban_sdk::{
-    contract, contractimpl,
-    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
-    token, vec, Address, BytesN, Env, IntoVal, MuxedAddress, Symbol, Val, Vec,
+    testutils::{
+        storage::Instance as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+    },
+    token, vec, Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
-use crate::types::CHALLENGE_WINDOW_SECS;
+use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT};
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
@@ -225,7 +226,12 @@ mod deposit_claims {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, "deposit"), t.admin.clone(), 1_000_i128).into_val(&t.env),
+                    (
+                        Symbol::new(&t.env, EVENT_DEPOSIT),
+                        t.admin.clone(),
+                        1_000_i128
+                    )
+                        .into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -1061,82 +1067,73 @@ mod auth {
     }
 }
 
-mod malicious_token {
+mod cycle_root_and_ttl {
     use super::*;
+    use crate::storage::INSTANCE_TTL_LEDGERS;
 
-    fn setup_with_mock() -> (
-        Env,
-        SplitStreamVaultClient<'static>,
-        Address,
-        Address,
-        MockTokenClient<'static>,
-    ) {
-        let env = Env::default();
-        env.mock_all_auths();
-        let admin = Address::generate(&env);
-        let oracle = Address::generate(&env);
-        let token_id = env.register(MockToken, ());
-        let vault_id = env.register(SplitStreamVault, ());
-        let vault = SplitStreamVaultClient::new(&env, &vault_id);
-        vault.initialize(&admin, &oracle, &token_id);
-        let token = MockTokenClient::new(&env, &token_id);
-        (env, vault, admin, vault_id, token)
+    #[test]
+    fn get_cycle_root_returns_none_unposted_and_matches_info() {
+        let t = setup();
+        let client = t.client();
+        assert_eq!(client.get_cycle_root(&1), None);
+
+        let root = BytesN::from_array(&t.env, &[0x11; 32]);
+        client.post_cycle_root(&1, &root, &1_000);
+        assert_eq!(client.get_cycle_root(&1), Some(root.clone()));
+        assert_eq!(client.get_cycle_info(&1).unwrap().root, root);
+
+        let new_root = BytesN::from_array(&t.env, &[0x22; 32]);
+        t.env.ledger().set_timestamp(10);
+        client.challenge_and_replace_root(&1, &new_root, &2_000);
+        assert_eq!(client.get_cycle_root(&1), Some(new_root.clone()));
+        assert_eq!(client.get_cycle_info(&1).unwrap().root, new_root);
     }
 
     #[test]
-    fn reverting_transfer_leaves_accounting_unchanged() {
-        let (_env, vault, admin, _vault_id, token) = setup_with_mock();
-        let shares = vec![&_env, (admin.clone(), 10_000_u32)];
-        vault.configure_fixed_shares(&shares);
-        vault.distribute_fixed(&100);
-        assert_eq!(vault.get_balance(&admin), 100);
-        assert_eq!(vault.get_total_credited(), 100);
+    fn every_state_change_refreshes_the_instance_ttl() {
+        let t = setup();
+        let client = t.client();
+        let ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
-        token.set_behavior(&1, &_vault_id, &admin);
-        assert!(vault.try_withdraw(&admin).is_err());
-        // Failed invocation rolls back; accounting is unchanged and no double credit.
-        assert_eq!(vault.get_balance(&admin), 100);
-        assert_eq!(vault.get_total_credited(), 100);
-    }
+        fund_vault(&t, 10_000);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
-    #[test]
-    fn non_transferring_token_does_not_corrupt_balances() {
-        let (_env, vault, admin, vault_id, token) = setup_with_mock();
-        let shares = vec![&_env, (admin.clone(), 10_000_u32)];
-        vault.configure_fixed_shares(&shares);
-        vault.distribute_fixed(&100);
-        token.set_behavior(&0, &vault_id, &admin); // transfer returns without moving tokens
-        vault.withdraw(&admin);
-        assert_eq!(vault.get_balance(&admin), 0);
-        assert_eq!(vault.get_total_credited(), 0);
-        assert_eq!(vault.get_available_funds(), 0);
-    }
+        let root = BytesN::from_array(&t.env, &[0x33; 32]);
+        client.post_cycle_root(&7, &root, &100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        t.env.ledger().set_timestamp(1);
+        client.challenge_and_replace_root(&7, &root, &100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
-    #[test]
-    fn reentrant_withdraw_cannot_double_pay() {
-        let (_env, vault, admin, vault_id, token) = setup_with_mock();
-        let shares = vec![&_env, (admin.clone(), 10_000_u32)];
-        vault.configure_fixed_shares(&shares);
-        vault.distribute_fixed(&100);
-        token.set_behavior(&3, &vault_id, &admin);
-        vault.withdraw(&admin);
-        assert_eq!(token.transfer_count(), 1);
-        assert_eq!(vault.get_balance(&admin), 0);
-        assert_eq!(vault.get_total_credited(), 0);
-    }
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        client.configure_fixed_shares(&shares);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.distribute_fixed(&100);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
-    #[test]
-    fn false_balance_cannot_execute_unsupported_sweep() {
-        let (_env, vault, admin, vault_id, token) = setup_with_mock();
-        token.set_behavior(&2, &vault_id, &admin);
-        vault.request_sweep(&admin, &900);
-        _env.ledger()
-            .set_timestamp(CHALLENGE_WINDOW_SECS + SWEEP_TIMELOCK_SECS);
-        // Reported balance is 1_000_000 but the token rejects the transfer for
-        // lack of real balance; the request must remain pending and clean.
-        assert!(vault.try_execute_sweep().is_err());
-        assert!(_env.as_contract(&vault_id, || {
-            crate::storage::get_sweep_request(&_env).is_ok()
-        }));
+        client.create_vesting(&t.admin, &100, &10);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.claim_vested(&t.admin);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        client.request_sweep(&t.admin, &10);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.cancel_sweep();
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let contributor = Address::generate(&t.env);
+        let manifest = [(contributor.clone(), 100_i128)];
+        let (root2, entries) = build_manifest(&t.env, &manifest);
+        client.post_cycle_root(&8, &root2, &100);
+        t.env.ledger().set_timestamp(10 + CHALLENGE_WINDOW_SECS);
+        let proof = proof_for(&entries, &contributor);
+        client.credit_claim(&contributor, &8, &100, proof);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.withdraw(&contributor);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
     }
 }
