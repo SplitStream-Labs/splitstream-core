@@ -113,7 +113,9 @@ stellar contract build --package splitstream-vault
 
 CI (`.github/workflows/ci.yml`) runs `cargo check`, `cargo test`,
 `cargo clippy -D warnings`, and `stellar contract build` on every push and PR
-to `main`. A second workflow (`.github/workflows/malware-scan.yml`) runs
+to `main`, plus a `python script tests` job
+(`python3 -m unittest discover -s scripts -v`). A second workflow
+(`.github/workflows/malware-scan.yml`) runs
 `python3 scripts/malware_scan.py` on every push, on every PR, and weekly on
 `main`; see [SECURITY.md](./SECURITY.md#repository-malware-scan).
 
@@ -197,8 +199,15 @@ contracts/vault/src/
 
 docs/              # this repo's documentation (merged into the unified site)
 docs-hub/          # landing page + cross-repo architecture page for the site
-scripts/           # assemble_docs.py — merges the three repos' docs for MkDocs
+scripts/
+├── assemble_docs.py    # merges the three repos' docs for the unified MkDocs site
+├── check_error_docs.py # checks the error table covers every SplitStreamError variant
+├── malware_scan.py     # scans the checkout for malware and supply-chain tampering
+└── testnet_snapshot.sh # creates a Testnet rehearsal vault state and prints a JSON summary
 ```
+
+See the [developer guide](docs/developer-guide.md#repository-scripts) for each
+script's usage, expected output, and which CI workflow runs it.
 
 ## Design decisions & known deviations
 
