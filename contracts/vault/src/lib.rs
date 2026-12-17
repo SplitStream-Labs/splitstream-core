@@ -91,6 +91,30 @@ impl SplitStreamVault {
         Ok(())
     }
 
+    /// Rotate the oracle (CI relay) key (admin-gated). The new oracle can
+    /// post cycle roots and call `distribute_fixed` immediately; the old
+    /// oracle's calls fail authorization from this point on. Existing cycles,
+    /// balances and sweep state are untouched. Bumps the instance TTL and
+    /// emits `oracle_changed(old_oracle, new_oracle)`.
+    pub fn set_oracle(env: Env, new_oracle: Address) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        let old_oracle = storage::get_oracle(&env)?;
+        storage::set_oracle(&env, &new_oracle);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, EVENT_ORACLE_CHANGED),
+                old_oracle,
+                new_oracle,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
     /// Deposit pooled funds into the vault from `from` via the token contract.
     pub fn deposit(env: Env, from: Address, amount: i128) -> Result<(), SplitStreamError> {
         let token = storage::get_token(&env)?;

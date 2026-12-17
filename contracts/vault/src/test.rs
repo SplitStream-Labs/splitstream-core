@@ -1128,6 +1128,83 @@ mod auth {
     }
 
     #[test]
+    fn set_oracle_requires_admin_not_oracle() {
+        let (env, client, admin, oracle) = auth_env();
+        let contract_id = client.address.clone();
+        let new_oracle = Address::generate(&env);
+        let args: Vec<Val> = (new_oracle.clone(),).into_val(&env);
+
+        // The oracle cannot rotate its own key.
+        mock_one(&env, &contract_id, &oracle, "set_oracle", args.clone());
+        assert!(client.try_set_oracle(&new_oracle).is_err());
+
+        // Only the admin can.
+        mock_one(&env, &contract_id, &admin, "set_oracle", args);
+        client.set_oracle(&new_oracle);
+    }
+
+    #[test]
+    fn rotated_oracle_replaces_the_old_key_for_posting_and_distribution() {
+        let (env, client, admin, oracle) = auth_env();
+        let contract_id = client.address.clone();
+        let new_oracle = Address::generate(&env);
+
+        mock_one(
+            &env,
+            &contract_id,
+            &admin,
+            "set_oracle",
+            (new_oracle.clone(),).into_val(&env),
+        );
+        client.set_oracle(&new_oracle);
+
+        // Old oracle key can no longer post a cycle root.
+        let root = BytesN::from_array(&env, &[0x55; 32]);
+        let post_args: Vec<Val> = (1_u64, root.clone(), 1_000_i128).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &oracle,
+            "post_cycle_root",
+            post_args.clone(),
+        );
+        assert!(client.try_post_cycle_root(&1, &root, &1_000).is_err());
+
+        // New oracle key can post an unposted cycle immediately.
+        mock_one(&env, &contract_id, &new_oracle, "post_cycle_root", post_args);
+        client.post_cycle_root(&1, &root, &1_000);
+
+        // Same for distribute_fixed: old key rejected, new key accepted.
+        let shares = vec![&env, (admin.clone(), 10_000_u32)];
+        mock_one(
+            &env,
+            &contract_id,
+            &admin,
+            "configure_fixed_shares",
+            (shares.clone(),).into_val(&env),
+        );
+        client.configure_fixed_shares(&shares);
+        let dist_args: Vec<Val> = (1_000_i128,).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &oracle,
+            "distribute_fixed",
+            dist_args.clone(),
+        );
+        assert!(client.try_distribute_fixed(&1_000).is_err());
+        mock_one(
+            &env,
+            &contract_id,
+            &new_oracle,
+            "distribute_fixed",
+            dist_args,
+        );
+        client.distribute_fixed(&1_000);
+        assert_eq!(client.get_balance(&admin), 1_000);
+    }
+
+    #[test]
     fn post_cycle_root_requires_oracle_not_admin() {
         let (env, client, admin, oracle) = auth_env();
         let root = BytesN::from_array(&env, &[0x11; 32]);
@@ -1326,6 +1403,7 @@ mod auth {
     }
 }
 
+<<<<<<< HEAD
 mod metadata {
     use super::*;
     use crate::storage::INSTANCE_TTL_LEDGERS;
@@ -1543,6 +1621,98 @@ mod sweep_timelock_config {
     }
 }
 
+mod key_rotation {
+    use super::*;
+    use crate::types::EVENT_ORACLE_CHANGED;
+
+    #[test]
+    fn set_oracle_emits_oracle_changed_with_old_and_new() {
+        let t = setup();
+        let new_oracle = Address::generate(&t.env);
+        t.client().set_oracle(&new_oracle);
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_ORACLE_CHANGED),
+                        t.oracle.clone(),
+                        new_oracle.clone(),
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn oracle_rotation_leaves_cycles_balances_and_sweep_untouched() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let (root, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &100);
+        let cycle_before = t.client().get_cycle_info(&1);
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        t.client().configure_fixed_shares(&shares);
+        t.client().distribute_fixed(&200);
+        t.env.ledger().set_timestamp(1_000_010);
+        t.client().request_sweep(&t.oracle, &500);
+        let sweep_before = t.client().get_sweep_request();
+
+        let new_oracle = Address::generate(&t.env);
+        t.client().set_oracle(&new_oracle);
+
+        // Existing accounting and the pending sweep are byte-for-byte intact.
+        assert_eq!(t.client().get_cycle_info(&1), cycle_before);
+        assert_eq!(t.client().get_cycle_root(&1), Some(root));
+        assert_eq!(t.client().get_balance(&t.admin), 200);
+        assert_eq!(t.client().get_total_credited(), 200);
+        assert_eq!(t.client().get_sweep_request(), sweep_before);
+
+        // The new oracle can post for an unposted cycle immediately.
+        let root2 = BytesN::from_array(&t.env, &[0x77; 32]);
+        t.client().post_cycle_root(&2, &root2, &50);
+        assert_eq!(t.client().get_cycle_root(&2), Some(root2));
+    }
+
+    #[test]
+    fn set_oracle_twice_names_previous_oracle_as_old() {
+        let t = setup();
+        let second = Address::generate(&t.env);
+        let third = Address::generate(&t.env);
+        t.client().set_oracle(&second);
+        t.client().set_oracle(&third);
+
+        // Event fields always name the immediately previous oracle.
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_ORACLE_CHANGED),
+                        second.clone(),
+                        third.clone(),
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+
+        // Posting succeeds only for the latest oracle.
+        let root = BytesN::from_array(&t.env, &[0x88; 32]);
+        t.client().post_cycle_root(&1, &root, &100);
+        assert_eq!(t.client().get_cycle_root(&1), Some(root));
+    }
+}
+
 mod sweep_view {
     use super::*;
     use crate::storage::DataKey;
@@ -1704,6 +1874,10 @@ mod cycle_root_and_ttl {
         client.credit_claim(&contributor, &8, &100, proof);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let new_oracle = Address::generate(&t.env);
+        client.set_oracle(&new_oracle);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
     }
 }

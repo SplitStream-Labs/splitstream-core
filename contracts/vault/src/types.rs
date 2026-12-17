@@ -77,6 +77,7 @@ pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
 pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
+pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
 
 /// Semantic version of this contract build, taken from `Cargo.toml` at
 /// compile time. `get_metadata().version` and `get_version()` share this

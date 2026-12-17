@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   append-only `TooManyFixedShares` error 21 when exceeded. At the cap one
   `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
   memory in the SDK test estimator.
+ `set_oracle(new_oracle)` swaps the oracle key in
+  instance storage and emits `oracle_changed(old_oracle, new_oracle)`. The old
+  oracle's `post_cycle_root` and `distribute_fixed` calls fail authorization
+  immediately, the new oracle can post for unposted cycles right away, and
+  cycles, balances and sweep state are untouched. No redeploy needed.
 - Read-only `get_sweep_request()` view returning the pending sweep's recipient,
   amount and `requested_at` timestamp, or `None` when nothing is pending
   (including after `cancel_sweep` and `execute_sweep`). The timelock end is

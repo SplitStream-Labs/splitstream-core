@@ -9,9 +9,10 @@ blacklisting, instance/persistent TTL lapse and RPC outage — see the
 states the user-visible effect and the recovery action for each, and says
 plainly where no recovery exists in this release.
 
-The admin and oracle addresses are set once in `initialize` and cannot be
-changed: this contract has no rotation function for either key, and no function
-to change the settlement token. Treat both keys as permanent for a deployment.
+The admin and oracle addresses are set in `initialize`, and both can be rotated
+afterward: `set_oracle(new_oracle)` rotates the oracle key, and
+`transfer_admin(new_admin)` + `accept_admin()` hand the admin role over in two
+steps. The settlement token cannot be changed for a deployment.
 
 ## Oracle key operations runbook
 
@@ -330,6 +331,42 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Rotating the oracle key
+
+```rust
+set_oracle(new_oracle: Address)   // admin auth
+```
+
+Use it when the oracle key is compromised or the CI relay moves to a new key.
+The rotation is immediate and atomic: from the same transaction on, the old
+oracle's `post_cycle_root` and `distribute_fixed` calls fail authorization and
+the new oracle can post for any unposted cycle and distribute right away. No
+migration is needed — existing cycles, balances and pending sweep state are
+untouched. The call bumps the instance TTL and emits
+`oracle_changed(old_oracle, new_oracle)`.
+
+Operational checklist:
+
+1. Prepare the new oracle key in the CI relay and confirm its Stellar address
+   and that it can sign a transaction.
+2. Inspect the vault before rotating: `get_version`, `get_available_funds`,
+   `get_sweep_request` and any open cycle via `get_cycle_info`. Check for a
+   pending sweep or an unposted cycle the old relay was about to post.
+3. From the admin identity call `set_oracle(new_oracle)`. Confirm the
+   transaction succeeded and its meta contains `oracle_changed(old, new)` with
+   the expected addresses.
+4. Immediately replace the oracle secret in the CI relay with the new key and
+   trigger or wait for the next `post_cycle_root` / `distribute_fixed`; confirm
+   it succeeds under the new key.
+5. Confirm the old key is rejected: a `post_cycle_root` or `distribute_fixed`
+   signed by the old key must fail with an authorization error (it traps; it
+   does not return an error code).
+6. Record the rotation (tx hash, old and new oracle address) in the operations
+   log and update the deployed-address tables in the README and contract
+   reference.
+7. A second `set_oracle` call before step 4 simply overwrites the pending new
+   oracle and emits another `oracle_changed(current, newer)`.
 
 ## Recovering from a lapsed instance TTL
 

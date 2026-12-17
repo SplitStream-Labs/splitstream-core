@@ -82,7 +82,10 @@ boundaries:
   but bounded by the 24h window and one-replacement rule).
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
-  challengeable by the admin for 24h before any claim can extract funds. See
+  challengeable by the admin for 24h before any claim can extract funds. If the
+  oracle key is compromised or the relay moves, the admin can rotate it with
+  `set_oracle(new_oracle)` (emits `oracle_changed`); the old key loses posting
+  and distribution authorization in the same transaction. See
   the [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook)
   for custody, rotation and incident response.
 - **Contributors** — can only claim what they can prove against the stored
