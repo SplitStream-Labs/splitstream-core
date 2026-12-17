@@ -197,6 +197,114 @@ already-posted cycle with `CycleAlreadyPosted`. A corrected distribution has to
 be posted as a new cycle root, subject to a new 24-hour window. The only other
 admin lever over pooled funds is the sweep (72-hour timelock, below).
 
+## Dispute-window edge cases for SDK authors
+
+The rules below are what a client can rely on between `post_cycle_root` and a
+successful `credit_claim`. The deadline is
+`deadline = posted_at + CHALLENGE_WINDOW_SECS` with `CHALLENGE_WINDOW_SECS =
+86_400`; the contract compares `elapsed =
+ledger_timestamp.saturating_sub(posted_at)` against it. Claims require
+`elapsed >= 86_400`; replacement requires `elapsed < 86_400`.
+
+### Rules and the tests that pin them
+
+| Rule | Pinned by |
+|---|---|
+| Claims are rejected while `elapsed < 86_400` with `ClaimsNotYetOpen` (13); the boundary is inclusive — at exactly `posted_at + 86_400` a claim succeeds. | [`challenge_window::claim_rejected_until_window_elapses`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L324) |
+| A root can be replaced **once** per cycle; a second replacement fails with `RootAlreadyReplaced` (15). | [`challenge_window::second_replacement_rejected`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L415) |
+| Replacement **never restarts the window**: `posted_at` is preserved, so a replacement at hour 23 leaves one hour, not a fresh 24 hours. | [`challenge_window::replace_within_window_overrides_root_and_keeps_posted_at`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L350) |
+| At and after the deadline replacement fails with `ChallengeWindowClosed` (14) — `challenge_and_replace_root` requires `elapsed < 86_400`. | [`challenge_window::replacement_rejected_after_window_closes`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L402) |
+| The first successful `credit_claim` sets `claims_started = true` and locks the root permanently. `claims_started` is checked before the window, so after a claim the admin gets `ClaimsAlreadyStarted` (16) even though the window has also closed. | [`challenge_window::replacement_rejected_after_claims_started`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L382) |
+| A replaced root invalidates every proof built from the old manifest: the old proof fails with `InvalidProof` (7), while a proof built for the new root succeeds. | [`challenge_window::replace_within_window_overrides_root_and_keeps_posted_at`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L350) |
+| An unknown `cycle_id` fails with `CycleNotFound` (5) for both claims and replacement. | [`challenge_window::replacement_rejected_for_unknown_cycle`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L429), [`deposit_claims::claim_rejects_unknown_cycle_and_bad_proof`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L238) |
+| A contributor can claim only once per cycle; a second claim after the window fails with `AlreadyClaimed` (6). | [`deposit_claims::claim_rejects_double_claim`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L222) |
+| Cumulative claims are capped at the posted `total_amount`; a claim that would exceed it fails with `CycleTotalExceeded` (19). | [`solvency::claims_are_capped_at_the_posted_cycle_total`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L772) |
+| Only the contributor's own signature authorizes `credit_claim`; an oracle-signed attempt fails. Authorization is enforced by `require_auth`, which aborts the invocation rather than returning `Unauthorized` (3). | [`auth::credit_claim_requires_the_contributor`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L957) |
+| `get_cycle_root` tracks the current root: `None` before posting and the replacement root after a replacement, matching `get_cycle_info().root`. | [`cycle_root_and_ttl::get_cycle_root_returns_none_unposted_and_matches_info`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L1003) |
+
+### Errors by phase
+
+`challenge_and_replace_root` checks `CycleNotFound` → `ClaimsAlreadyStarted` →
+`ChallengeWindowClosed` → `RootAlreadyReplaced` in that order; `credit_claim`
+checks `CycleNotFound` → `InvalidAmount` → `ClaimsNotYetOpen` →
+`AlreadyClaimed` → `InvalidProof` → `CycleTotalExceeded` (after
+`contributor.require_auth()`, which aborts rather than returning an error).
+
+| Phase | `credit_claim(contributor, ...)` | `challenge_and_replace_root(...)` (admin) |
+|---|---|---|
+| Before the deadline (`elapsed < 86_400`) | `ClaimsNotYetOpen` (13) — or `CycleNotFound` (5) / `InvalidAmount` (12) when those fail first. `AlreadyClaimed`, `InvalidProof` and `CycleTotalExceeded` are unreachable in this phase because no claim can have succeeded yet. | Allowed once: success replaces the root and sets `replaced = true`; a second call returns `RootAlreadyReplaced` (15); unknown cycle returns `CycleNotFound` (5). `ClaimsAlreadyStarted` is unreachable before the deadline. |
+| At the deadline (`elapsed == 86_400`) | Claims open at exactly this timestamp: `ClaimsNotYetOpen` is no longer returned. Success, or `AlreadyClaimed` (6), `InvalidProof` (7), `CycleTotalExceeded` (19) (plus `CycleNotFound` (5), `InvalidAmount` (12)). | `ChallengeWindowClosed` (14) — replacement requires strictly `elapsed < 86_400`. If a claim landed at the same timestamp, `ClaimsAlreadyStarted` (16) is returned instead, because it is checked first. |
+| After the deadline (`elapsed > 86_400`) | Same as at the deadline. Once the first claim succeeds the root is final forever. | `ChallengeWindowClosed` (14) if no claim has succeeded; `ClaimsAlreadyStarted` (16) if any claim has succeeded (checked first). Replacement is impossible. |
+
+For all phases, `post_cycle_root` for an already-posted `cycle_id` returns
+`CycleAlreadyPosted` (4); there is one post per cycle and no per-cycle cancel
+or re-post.
+
+### Cached proofs and simulations
+
+- **Cached proofs.** A proof is valid only against the root it was built from.
+  A replacement (`get_cycle_info(cycle_id).replaced == true`) changes the
+  stored root, so every proof and manifest built for the old root is stale and
+  fails with `InvalidProof` (7). Cache the root alongside the proof and reuse
+  the proof only while the root read from `get_claim_context().root` (or
+  `get_cycle_root`) matches it. `get_claim_context` returns `root` but not
+  `replaced`; compare the root bytes, or call `get_cycle_info` when you need
+  `replaced` and `claims_started`.
+- **Simulations.** A simulation is a dry run against current ledger state; it
+  reserves nothing and cannot lock the root. It can be invalidated in three
+  ways:
+  - **Before the window.** Simulating `credit_claim` with `elapsed < 86_400`
+    deterministically returns `ClaimsNotYetOpen` (13) even if the real
+    submission would succeed later. Only simulate once `claims_open` is `true`.
+  - **Root replaced inside the window.** A successful simulation against the
+    old root can be invalidated by `challenge_and_replace_root` before you
+    submit; the real call then returns `InvalidProof` (7).
+  - **State moved under you.** Another contributor's claim can consume the
+    remaining `total_amount` (`CycleTotalExceeded`, 19), or your own earlier
+    submission can land first (`AlreadyClaimed`, 6). Re-read the claim context
+    after any of these errors and only retry if `claimed` is still `false` and
+    the root has not changed.
+- **`claims_open` is derived, not stored.** `get_claim_context().claims_open`
+  is computed from the current ledger timestamp (`elapsed >= 86_400`) and is
+  `false` for an unposted cycle (`root` is `None`, `posted_at` is `0`).
+
+### Safe client sequence
+
+1. **Read cycle info.** Call `get_claim_context(cycle_id, contributor)` (or
+   `get_cycle_info`, `has_claimed` and `get_balance` separately). Snapshot
+   `root`, `total_amount`, `posted_at`, `claims_open`, `claimed` and `balance`;
+   compute `deadline = posted_at + 86_400`.
+2. **Check the deadline.** If `root` is `None`, the cycle is not posted — wait.
+   If `claims_open` is `false`, the dispute window is still running — wait
+   until the ledger timestamp is at least `deadline`; do not simulate or submit
+   yet. If `claims_open` is `true`, the window is over and the root can no
+   longer be replaced (a replacement after the deadline is rejected with
+   `ChallengeWindowClosed`, or `ClaimsAlreadyStarted` once anyone has claimed).
+3. **Check claim state.** If `claimed` is `true`, stop — nothing to claim.
+   Otherwise fetch the manifest whose root equals the snapshot `root`, rebuild
+   the proof for `(contributor, amount)`, and discard any cached proof whose
+   root differs.
+4. **Simulate.** Simulate `credit_claim(contributor, cycle_id, amount, proof)`
+   (read-only simulation via Soroban RPC or the SDK's simulate path) at or
+   after the deadline. If it returns `ClaimsNotYetOpen` (13), wait for the
+   deadline; if `InvalidProof` (7), re-read the context — the root may have
+   been replaced — and rebuild against the new root; if `AlreadyClaimed` (6)
+   or `CycleTotalExceeded` (19), stop; do not submit. A successful simulation
+   is not a guarantee: re-check after any error.
+5. **Submit.** Submit `credit_claim(contributor, cycle_id, amount, proof)`
+   signed by the contributor (the `contributor.require_auth()` check requires
+   that address's signature). Treat `InvalidProof` (7) as "re-read and
+   rebuild", `AlreadyClaimed` (6) as success-on-retry only after confirming
+   `claimed == true`, and `CycleTotalExceeded` (19) as terminal for this cycle.
+6. **Confirm and withdraw.** Re-read `has_claimed(cycle_id, contributor)` or
+   `get_claim_context` to confirm `claimed == true` and the credited
+   `balance`, then call `withdraw(contributor)` signed by the contributor. An
+   empty balance returns `InsufficientBalance` (8).
+
+The window never restarts on replacement: `posted_at` is not touched by
+`challenge_and_replace_root`, so step 2's `deadline` computed from the
+original post stays valid across a replacement.
+
 ## The three settlement strategies
 
 **Merkle-proof claims** — Cycle-based points payouts. The oracle posts a

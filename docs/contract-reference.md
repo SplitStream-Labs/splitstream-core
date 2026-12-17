@@ -15,7 +15,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `initialize` | admin | `admin: Address, oracle: Address, token: Address` | One-time setup. Stores admin, oracle and the SEP-41 token in instance storage; bumps instance TTL. | `initialized(admin, oracle, token)` |
 | `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
 | `post_cycle_root` | oracle | `cycle_id: u64, root: BytesN<32>, total_amount: i128` | Posts a cycle's manifest root. One post per cycle; rejects a repeat with `CycleAlreadyPosted`. Starts the challenge window at the current ledger timestamp. | `cycle_posted(cycle_id, root, total_amount)` |
-| `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
+| `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window) and the [SDK edge cases](protocol-mechanics.md#dispute-window-edge-cases-for-sdk-authors). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
 | `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Rejects claims before the window closes, double claims, bad proofs, and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
 | `withdraw` | contributor | `contributor: Address` | Pays out the full claimable balance. Zeroes the stored balance and drops the `CreditedTotal` liability before the token transfer (checks-effects-interactions). Rejects an empty balance with `InsufficientBalance`. Bumps instance TTL. | `withdrawn(contributor, balance)` |
 | `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal`. Bumps instance TTL. | `fixed_shares_configured(shares)`; data payload is the share list, topic is the bare symbol |
@@ -132,6 +132,30 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
 error.
+
+### Dispute-window edge cases for clients
+
+Full client rules and the tests that pin them are in
+[protocol mechanics](protocol-mechanics.md#dispute-window-edge-cases-for-sdk-authors).
+The short version, around `deadline = posted_at + 86_400`
+(`CHALLENGE_WINDOW_SECS`):
+
+| Phase | `credit_claim` can return | `challenge_and_replace_root` can return |
+|---|---|---|
+| Before deadline (`elapsed < 86_400`) | `ClaimsNotYetOpen` (13); `CycleNotFound` (5) and `InvalidAmount` (12) are checked earlier and can win | success (sets `replaced`, once), `RootAlreadyReplaced` (15) on a second call, `CycleNotFound` (5) |
+| At deadline (`elapsed == 86_400`) | success, `AlreadyClaimed` (6), `InvalidProof` (7), `CycleTotalExceeded` (19), `CycleNotFound` (5), `InvalidAmount` (12) | `ChallengeWindowClosed` (14), or `ClaimsAlreadyStarted` (16) if a claim already landed |
+| After deadline (`elapsed > 86_400`) | same as at the deadline | `ChallengeWindowClosed` (14) while unclaimed; `ClaimsAlreadyStarted` (16) once any claim succeeded |
+
+- Replacement preserves `posted_at`: the 24-hour window never restarts.
+- A replaced root invalidates proofs built from the old manifest — claims for
+  the old proof fail with `InvalidProof` (7).
+- `post_cycle_root` rejects an already-posted `cycle_id` with
+  `CycleAlreadyPosted` (4) in every phase.
+- `get_claim_context(cycle_id, contributor)` returns `root`, `total_amount`,
+  `posted_at`, `claims_open`, `claimed` and `balance` in one read-only call;
+  `get_cycle_info` additionally exposes `claims_started` and `replaced`.
+  `get_claim_context` does not return `replaced` — compare `root` to detect a
+  replacement.
 
 ## Deployed — Testnet
 
