@@ -250,7 +250,8 @@ impl SplitStreamVault {
         vesting::claim_vested(&env, &contributor)
     }
 
-    /// Register (or overwrite) a sweep request, starting the 72h timelock.
+    /// Register (or overwrite) a sweep request, starting the configured sweep
+    /// timelock (default 72h, floor 24h).
     pub fn request_sweep(env: Env, to: Address, amount: i128) -> Result<(), SplitStreamError> {
         sweep::request_sweep(&env, &to, amount)
     }
@@ -263,6 +264,13 @@ impl SplitStreamVault {
     /// Cancel any pending sweep request (idempotent).
     pub fn cancel_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::cancel_sweep(&env)
+    }
+
+    /// Configure the sweep timelock in seconds (admin-gated). Rejects values
+    /// below 24h (`MIN_SWEEP_TIMELOCK_SECS`) with `InvalidAmount`. Lowering it
+    /// never shortens an already-pending request's remaining wait.
+    pub fn set_sweep_timelock(env: Env, secs: u64) -> Result<(), SplitStreamError> {
+        sweep::set_sweep_timelock(&env, secs)
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────
@@ -340,6 +348,11 @@ impl SplitStreamVault {
     /// The configured fixed split list.
     pub fn get_fixed_shares(env: Env) -> Vec<(Address, u32)> {
         storage::get_fixed_shares(&env)
+    }
+
+    /// Configured sweep timelock in seconds; `259_200` (72h) when never set.
+    pub fn get_sweep_timelock(env: Env) -> u64 {
+        storage::get_sweep_timelock(&env)
     }
 
     /// Sum of every contributor's outstanding pull-payment balance.

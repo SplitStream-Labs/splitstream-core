@@ -72,6 +72,7 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
 
 /// Contract metadata exposed to explorers and wallets.
 ///

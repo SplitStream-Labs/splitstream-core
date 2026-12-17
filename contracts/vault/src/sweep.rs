@@ -1,6 +1,7 @@
 //! Admin-initiated sweep of pooled funds to a destination, protected by a
-//! 72-hour timelock measured in ledger timestamp seconds (not sequence
-//! numbers) so a compromised admin key cannot instantly drain the pool.
+//! configurable timelock (default 72 hours, hard floor 24 hours) measured in
+//! ledger timestamp seconds (not sequence numbers) so a compromised admin key
+//! cannot instantly drain the pool.
 
 use soroban_sdk::{Address, Env, MuxedAddress, Symbol};
 
@@ -8,13 +9,63 @@ use crate::errors::SplitStreamError;
 use crate::storage;
 use crate::types::{
     SweepRequestData, EVENT_SWEEP_CANCELLED, EVENT_SWEEP_EXECUTED, EVENT_SWEEP_REQUESTED,
+    EVENT_SWEEP_TIMELOCK_CHANGED,
 };
 
-/// Timelock before a sweep can be executed, in seconds (72 hours).
+/// Default sweep timelock before a sweep can be executed, in seconds (72
+/// hours). Used for existing deployments until `set_sweep_timelock` is called.
 pub const SWEEP_TIMELOCK_SECS: u64 = 259_200;
+
+/// Minimum sweep timelock the admin may configure, in seconds (24 hours).
+/// Shorter delays would weaken the safety story the timelock exists for.
+pub const MIN_SWEEP_TIMELOCK_SECS: u64 = 86_400;
+
+/// The effective timelock for a pending request: the later of the unlock
+/// timestamp snapshotted when it was requested and `requested_at` plus the
+/// current configured timelock. Lowering the timelock therefore never shortens
+/// an already-pending request's remaining wait, while raising it extends the
+/// wait for everyone, pending included.
+fn effective_unlock_at(env: &Env, request: &SweepRequestData) -> u64 {
+    let configured = storage::get_sweep_timelock(env);
+    let mut unlock = request.requested_at.saturating_add(configured);
+    if let Some(snapshot) = storage::get_sweep_unlock_at(env) {
+        if snapshot > unlock {
+            unlock = snapshot;
+        }
+    } else {
+        // Legacy requests (created before the timelock was configurable) have
+        // no snapshot; they were created under the fixed 72-hour timelock.
+        let legacy = request.requested_at.saturating_add(SWEEP_TIMELOCK_SECS);
+        if legacy > unlock {
+            unlock = legacy;
+        }
+    }
+    unlock
+}
+
+/// Set the sweep timelock in seconds (admin-gated). Rejects values below
+/// `MIN_SWEEP_TIMELOCK_SECS` (24h) with `InvalidAmount`. Emits
+/// `sweep_timelock_changed(old, new)`.
+pub(crate) fn set_sweep_timelock(env: &Env, secs: u64) -> Result<(), SplitStreamError> {
+    let admin = storage::get_admin(env)?;
+    admin.require_auth();
+    storage::bump_instance(env);
+
+    if secs < MIN_SWEEP_TIMELOCK_SECS {
+        return Err(SplitStreamError::InvalidAmount);
+    }
+
+    let old = storage::get_sweep_timelock(env);
+    storage::set_sweep_timelock(env, secs);
+    env.events()
+        .publish((Symbol::new(env, EVENT_SWEEP_TIMELOCK_CHANGED), old, secs), ());
+    Ok(())
+}
 
 /// Register (or overwrite) a pending sweep request. Overwriting is allowed —
 /// admin-controlled — but the timelock restarts from the new request time.
+/// The unlock timestamp is snapshotted here so a later `set_sweep_timelock`
+/// cannot shorten this request's remaining wait.
 pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
@@ -24,12 +75,14 @@ pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(),
         return Err(SplitStreamError::InvalidAmount);
     }
 
+    let now = env.ledger().timestamp();
     let request = SweepRequestData {
         to: to.clone(),
         amount,
-        requested_at: env.ledger().timestamp(),
+        requested_at: now,
     };
     storage::set_sweep_request(env, &request);
+    storage::set_sweep_unlock_at(env, now.saturating_add(storage::get_sweep_timelock(env)));
 
     env.events().publish(
         (Symbol::new(env, EVENT_SWEEP_REQUESTED), to.clone(), amount),
@@ -46,11 +99,7 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     let request = storage::get_sweep_request(env)?;
 
-    let elapsed = env
-        .ledger()
-        .timestamp()
-        .saturating_sub(request.requested_at);
-    if elapsed < SWEEP_TIMELOCK_SECS {
+    if env.ledger().timestamp() < effective_unlock_at(env, &request) {
         return Err(SplitStreamError::SweepNotReady);
     }
 

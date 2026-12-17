@@ -131,21 +131,24 @@ correction.
 
 ## The sweep mechanism
 
-The emergency exit for pooled funds, protected by a 72-hour timelock so a
-compromised admin key cannot drain the vault in one transaction.
+The emergency exit for pooled funds, protected by a sweep timelock (default
+72 hours, configurable down to a 24-hour floor) so a compromised admin key
+cannot drain the vault in one transaction.
 
 ```rust
-request_sweep(to: Address, amount: i128)   // admin auth — starts the 72h clock
-execute_sweep()                            // admin auth — after 72h
+set_sweep_timelock(secs: u64)              // admin auth — >= 86_400 (24h)
+request_sweep(to: Address, amount: i128)   // admin auth — starts the configured clock
+execute_sweep()                            // admin auth — after the timelock
 cancel_sweep()                             // admin auth — any time
 ```
 
 | Step | Behavior |
 |---|---|
-| `request_sweep` | Registers `{ to, amount, requested_at }`. Rejects `amount <= 0` with `InvalidAmount`. Emits `sweep_requested`. |
-| `request_sweep` again | Overwrites the pending request and **restarts the timelock** from the new `requested_at`. |
-| `execute_sweep` | Requires `elapsed >= SWEEP_TIMELOCK_SECS = 259_200` (72h) and `amount <=` the vault's free funds. Transfers the amount, clears the request, emits `sweep_executed`. |
-| `execute_sweep` before 72h | `SweepNotReady` (10). |
+| `set_sweep_timelock` | Stores the timelock in seconds. Rejects `< MIN_SWEEP_TIMELOCK_SECS = 86_400` (24h) with `InvalidAmount`. Emits `sweep_timelock_changed(old, new)`. Existing deployments default to 72h (`SWEEP_TIMELOCK_SECS = 259_200`) until set. |
+| `request_sweep` | Registers `{ to, amount, requested_at }` and snapshots the unlock timestamp (`requested_at + get_sweep_timelock()`). Rejects `amount <= 0` with `InvalidAmount`. Emits `sweep_requested`. |
+| `request_sweep` again | Overwrites the pending request and **restarts the timelock** from the new `requested_at` (and current configured timelock). |
+| `execute_sweep` | Requires `timestamp >= max(unlock snapshot, requested_at + current timelock)` and `amount <=` the vault's free funds. Lowering the timelock never shortens a pending request; raising it extends pending requests too. Transfers the amount, clears the request, emits `sweep_executed`. |
+| `execute_sweep` too early | `SweepNotReady` (10). |
 | `execute_sweep` above free funds | `InsufficientFreeFunds` (18). Free funds are the token balance minus `get_total_credited()` and `get_vesting_reserved()` — see `get_available_funds()`. |
 | `execute_sweep` with no request | `NoSweepPending` (11). |
 | `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled(to, amount)` with the discarded request only after it is cleared and only if a request existed. |

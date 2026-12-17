@@ -6,7 +6,7 @@ renumbered.
 
 ## Public functions
 
-26 public functions: 14 state-changing, 12 read-only views. Events are emitted
+28 public functions: 15 state-changing, 13 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -23,9 +23,10 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `admin_distribute_fixed` | admin | `amount: i128` | Same body, event and errors as `distribute_fixed`; only the authorization differs. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
 | `create_vesting` | admin | `contributor: Address, total: i128, duration_ledgers: u32` | Creates or re-creates a linear schedule, preserving any already-claimed amount. Rejects `total <= 0`, `duration_ledgers == 0`, or a `total` below the already-claimed amount with `InvalidAmount`. Adjusts `VestingReserved` by the change in outstanding liability. Bumps instance TTL. | `vesting_created(contributor, total, duration_ledgers)` |
 | `claim_vested` | contributor | `contributor: Address` → `i128` | Transfers the newly vested amount directly, decreasing `VestingReserved` by the same amount. The formula is `vested = total * min(sequence - start_ledger, duration_ledgers) / duration_ledgers` with truncation toward zero; it pays directly, not into the pull-payment balance. Returns the amount claimed; `0` means nothing new has vested and is not an error. Bumps instance TTL. | `vested_claimed(contributor, claimable)`; none when the amount is 0 |
-| `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the 72h timelock. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
-| `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady`, and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
+| `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the configured sweep timelock (default 72h, floor 24h) from the current ledger timestamp. Snapshots the unlock timestamp so a later timelock change cannot shorten this request. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
+| `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady` (unlock is `max(timelock snapshotted at request, requested_at + current configured timelock)`), and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
 | `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. The event is emitted only after the request is cleared from storage. Bumps instance TTL. | `sweep_cancelled(to, amount)`; only when a request existed |
+| `set_sweep_timelock` | admin | `secs: u64` | Sets the sweep timelock used by `request_sweep` and `execute_sweep`. Rejects values below the 24h floor (`MIN_SWEEP_TIMELOCK_SECS = 86_400`) with `InvalidAmount`. Never-set default is `SWEEP_TIMELOCK_SECS = 259_200` (72h), so existing deployments keep 72h. Lowering it never shortens an already-pending request's remaining time; raising it extends pending requests too (unlock = `max(snapshot, requested_at + current)`). Bumps instance TTL. | `sweep_timelock_changed(old, new)` |
 | `get_version` | none | — → `String` | Contract SemVer version, bound at compile time to `contracts/vault/Cargo.toml` (`CONTRACT_VERSION`). No storage access. | — |
 | `get_metadata` | none | — → `ContractMetadata` | Explorer/wallet metadata: `name` (`"SplitStreamVault"`), `version` (equals `get_version()`), `author` (maintainer link `"https://github.com/SplitStream-Labs/splitstream-core"`). All compile-time constants; no storage, no writes, no events. | — |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
@@ -38,6 +39,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
+| `get_sweep_timelock` | none | — → `u64` | Effective configured sweep timelock in seconds; `259_200` (72h) when never set. | — |
 
 ## Event schema for indexers
 
@@ -58,6 +60,7 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | `vested_claimed` | `contributor, claimable` | none | `claim_vested` (only when amount > 0) |
 | `sweep_requested` | `to, amount` | none | `request_sweep` |
 | `sweep_executed` | `to, amount` | none | `execute_sweep` |
+| `sweep_timelock_changed` | `old, new` (seconds, `u64`) | none | `set_sweep_timelock` |
 | `sweep_cancelled` | `to, amount` | none | `cancel_sweep` (only when a request existed; carries the discarded recipient and amount) |
 
 Example: decode `claim_credited` with the SDK by matching the topic tuple and
@@ -82,7 +85,7 @@ Notes:
   `deposit`, `post_cycle_root`, `challenge_and_replace_root`, `credit_claim`,
   `withdraw`, `configure_fixed_shares`, `distribute_fixed`,
   `admin_distribute_fixed`, `create_vesting`, `claim_vested`, `request_sweep`,
-  `execute_sweep`, `cancel_sweep`. A lapsed instance makes every entry point
+  `execute_sweep`, `cancel_sweep`, `set_sweep_timelock`. A lapsed instance makes every entry point
   unreachable, including reads, so no hot path may skip the bump.
 - `get_available_funds` reads the token contract and needs `Token` to be set;
   before `initialize` it returns `0`.
@@ -98,7 +101,8 @@ site uses the constant. Topic strings are frozen ABI:
 `EVENT_CYCLE_ROOT_REPLACED`, `EVENT_CLAIM_CREDITED`, `EVENT_WITHDRAWN`,
 `EVENT_FIXED_SHARES_CONFIGURED`, `EVENT_FIXED_DISTRIBUTED`,
 `EVENT_VESTING_CREATED`, `EVENT_VESTED_CLAIMED`, `EVENT_SWEEP_REQUESTED`,
-`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`.
+`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`,
+`EVENT_SWEEP_TIMELOCK_CHANGED`.
 
 Example client check: `get_claim_context(1, contributor)` returns `root`,
 `claims_open`, `claimed` and `balance` in one simulation. Before this view a
@@ -120,9 +124,9 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 7 | `InvalidProof` | The submitted Merkle proof does not match the stored root. |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. |
 | 9 | `InvalidShareTotal` | The fixed-share basis points do not sum to 10 000. |
-| 10 | `SweepNotReady` | The 72h sweep timelock has not elapsed. |
+| 10 | `SweepNotReady` | The configured sweep timelock (default 72h, floor 24h) has not elapsed. |
 | 11 | `NoSweepPending` | There is no pending sweep request. |
-| 12 | `InvalidAmount` | The amount is not valid for this operation. |
+| 12 | `InvalidAmount` | The amount is not valid for this operation; also returned by `set_sweep_timelock` for a value below the 24h floor. |
 | 13 | `ClaimsNotYetOpen` | The challenge window has not elapsed; claims are not open. |
 | 14 | `ChallengeWindowClosed` | The 24h window has closed; the root can no longer be replaced. |
 | 15 | `RootAlreadyReplaced` | This cycle's root has already been replaced once. |
@@ -173,10 +177,13 @@ pub enum DataKey {
     FixedShares,                  // persistent
     Vesting(Address),             // persistent
     SweepRequest,                 // persistent
+    SweepTimelock,                // instance (appended; never reorder)
+    SweepUnlockAt,                // instance (appended; never reorder)
 }
 ```
 
-**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`.
+**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`,
+`SweepTimelock`, `SweepUnlockAt`.
 Small, always needed, and read by nearly every call. Bumped to
 `INSTANCE_TTL_LEDGERS = 6_311_520` (~1 year at 5s ledgers) via
 `storage::bump_instance`, from every state-changing function.
@@ -199,9 +206,9 @@ TTL additions:
 - Only writes bump. A read of a 31-day-old `CycleData` does not refresh it, and
   a cycle whose claims have not started within that window can lapse.
 - `SweepRequest` is persistent rather than temporary because temporary entries
-  have a Mainnet maximum TTL of 17 280 ledgers (~1 day), shorter than the 72-hour
-  sweep timelock. A request in temporary storage would expire before it could be
-  executed.
+  have a Mainnet maximum TTL of 17 280 ledgers (~1 day), shorter than the
+  default 72-hour sweep timelock (floor 24h). A request in temporary storage
+  would expire before it could be executed.
 
 ## Error troubleshooting
 
@@ -218,9 +225,9 @@ TTL additions:
 | 7 | `InvalidProof` | Proof does not match the stored root or leaf encoding. | Rebuild the proof from the current manifest. | Client |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. | Claim first or check `get_balance`. | Client |
 | 9 | `InvalidShareTotal` | Fixed shares do not sum to 10,000 bps. | Fix the share list. | Maintainer |
-| 10 | `SweepNotReady` | 72h sweep timelock has not elapsed. | Wait until `requested_at + 259_200`. | Maintainer |
+| 10 | `SweepNotReady` | The sweep timelock (default 72h, floor 24h) has not elapsed. | Wait until `max(unlock snapshot, requested_at + get_sweep_timelock())`. | Maintainer |
 | 11 | `NoSweepPending` | No sweep request exists. | Call `request_sweep` first. | Maintainer |
-| 12 | `InvalidAmount` | Amount is zero, negative or otherwise invalid. | Send a positive integer amount. | Client |
+| 12 | `InvalidAmount` | Amount is zero, negative or otherwise invalid, or a sweep timelock is below the 24h floor. | Send a positive integer amount or `secs >= 86_400`. | Client |
 | 13 | `ClaimsNotYetOpen` | 24h challenge window has not elapsed. | Wait until `posted_at + 86_400`. | Client |
 | 14 | `ChallengeWindowClosed` | 24h window has closed. | Post a new cycle; the root is final. | Maintainer |
 | 15 | `RootAlreadyReplaced` | A cycle root was already replaced once. | Use the replacement or a new cycle. | Maintainer |
@@ -241,6 +248,8 @@ and discriminant in `contracts/vault/src/errors.rs`.
 | `Token` | instance | `initialize` | `INSTANCE_TTL_LEDGERS` |
 | `CreditedTotal` | instance | balance writes in `storage.rs` | `INSTANCE_TTL_LEDGERS` |
 | `VestingReserved` | instance | `create_vesting`, `claim_vested` | `INSTANCE_TTL_LEDGERS` |
+| `SweepTimelock` | instance | `set_sweep_timelock` | `INSTANCE_TTL_LEDGERS` |
+| `SweepUnlockAt` | instance | `request_sweep`, cleared by `execute_sweep` / `cancel_sweep` | `INSTANCE_TTL_LEDGERS` |
 | `CycleData(u64)` | persistent | `post_cycle_root`, `challenge_and_replace_root`, `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleClaimed(u64, Address)` | persistent | `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleClaimedTotal(u64)` | persistent | `credit_claim` | `PERSISTENT_TTL_LEDGERS` |

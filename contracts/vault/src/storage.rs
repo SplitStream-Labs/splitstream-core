@@ -11,7 +11,7 @@
 //! `SweepRequest` is persistent rather than temporary (the storage-design
 //! sketch put it in temporary storage) because temporary entries have a
 //! Mainnet maximum TTL of 17,280 ledgers (~1 day), which is shorter than the
-//! 72-hour sweep timelock (`SWEEP_TIMELOCK_SECS`). A request stored in
+//! default 72-hour sweep timelock (`SWEEP_TIMELOCK_SECS`). A request stored in
 //! temporary storage would expire before it could be executed.
 
 use soroban_sdk::{contracttype, Address, Env, Vec};
@@ -47,6 +47,12 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
+    /// Configured sweep timelock in seconds — instance storage. Appended
+    /// after the frozen keys; never reordered.
+    SweepTimelock,
+    /// Unlock timestamp fixed when the pending sweep was requested (so a
+    /// later timelock change cannot shorten it) — instance storage.
+    SweepUnlockAt,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -309,6 +315,36 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
     bump_persistent(env, &DataKey::SweepRequest);
 }
 
+/// Effective sweep timelock in seconds. Falls back to the 72-hour default
+/// (`SWEEP_TIMELOCK_SECS`) so existing deployments keep their original delay
+/// until the admin calls `set_sweep_timelock`.
+pub fn get_sweep_timelock(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get::<DataKey, u64>(&DataKey::SweepTimelock)
+        .unwrap_or(crate::sweep::SWEEP_TIMELOCK_SECS)
+}
+
+/// Persist the sweep timelock (instance storage; instance TTL is bumped by
+/// the calling admin entry point).
+pub fn set_sweep_timelock(env: &Env, secs: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::SweepTimelock, &secs);
+}
+
+/// Unlock timestamp snapshotted when the pending request was created.
+pub fn get_sweep_unlock_at(env: &Env) -> Option<u64> {
+    env.storage().instance().get(&DataKey::SweepUnlockAt)
+}
+
+/// Record the pending request's unlock timestamp (instance storage).
+pub fn set_sweep_unlock_at(env: &Env, unlock_at: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::SweepUnlockAt, &unlock_at);
+}
+
 /// Clear any pending sweep request; returns the removed request, or `None`
 /// when nothing was pending. Callers emit events from the returned value so
 /// the event always describes the request that was actually cleared.
@@ -317,6 +353,7 @@ pub fn clear_sweep_request(env: &Env) -> Option<SweepRequestData> {
     let existing: Option<SweepRequestData> = env.storage().persistent().get(&key);
     if existing.is_some() {
         env.storage().persistent().remove(&key);
+        env.storage().instance().remove(&DataKey::SweepUnlockAt);
     }
     existing
 }

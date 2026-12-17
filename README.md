@@ -119,7 +119,8 @@ to `main`. A second workflow (`.github/workflows/malware-scan.yml`) runs
 
 ## Storage design
 
-`Admin`, `Oracle`, `Token`, `CreditedTotal` and `VestingReserved` live in
+`Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`, `SweepTimelock`
+and `SweepUnlockAt` live in
 **instance** storage; the instance TTL is bumped on *every* state-changing
 entry point, not just the admin-gated ones, because a lapsed instance is
 unreachable at all. `CycleData`, `CycleClaimed`, `CycleClaimedTotal`,
@@ -149,13 +150,15 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `admin_distribute_fixed(amount)` | admin | Manual distribution; same body/events as `distribute_fixed`. |
 | `create_vesting(contributor, total, duration_ledgers)` | admin | Creates/re-creates a linear vesting schedule (preserves `claimed`). |
 | `claim_vested(contributor)` | contributor | Claims newly vested tokens, transferring them directly. |
-| `request_sweep(to, amount)` | admin | Registers a sweep request, starting the 72h timelock. |
+| `request_sweep(to, amount)` | admin | Registers a sweep request, starting the configured sweep timelock (default 72h, floor 24h). |
 | `execute_sweep()` | admin | Executes the sweep once the timelock has elapsed. |
-| `cancel_sweep()` | admin | Clears a pending sweep request (idempotent). |
+| `cancel_sweep()` | admin | Clears a pending sweep request (idempotent); emits `sweep_cancelled(to, amount)` when one existed. |
+| `set_sweep_timelock(secs)` | admin | Sets the sweep timelock; rejects `< 86_400` (24h) with `InvalidAmount`. Default stays 72h; lowering never shortens a pending request. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
 | `get_metadata()` / `get_version()` | — | Explorer metadata: name (`SplitStreamVault`), SemVer version and maintainer link (compile-time constants, no storage). |
+| `get_sweep_timelock()` | — | Effective sweep timelock in seconds; `259_200` (72h) when never set. |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
 documents every parameter, event, and error discriminant.
@@ -214,6 +217,12 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
   amount against the token balance minus `CreditedTotal` and
   `VestingReserved`, and fails with `InsufficientFreeFunds` otherwise. Without
   it a 72-hour timelock only delays draining funds that are already owed.
+- **The sweep timelock is configurable with a 24h floor.** `set_sweep_timelock`
+  (admin-only) stores a delay of at least `MIN_SWEEP_TIMELOCK_SECS = 86_400`
+  (24h) and emits `sweep_timelock_changed(old, new)`. Existing deployments keep
+  the 72h `SWEEP_TIMELOCK_SECS` default until it is set. The unlock time is
+  snapshotted at `request_sweep`, so lowering the timelock never shortens an
+  already-pending request; raising it extends pending requests too.
 - **`SweepRequest` is persistent, not temporary.** Temporary entries have a
   Mainnet max TTL of 17,280 ledgers (~1 day), shorter than the 72-hour sweep
   timelock — a request there would expire before it could execute.
