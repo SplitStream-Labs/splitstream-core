@@ -210,6 +210,9 @@ These are deliberate, documented decisions (each noted in its commit message):
   `"cycle_root_replaced"`) via the (deprecated-but-supported)
   `Events::publish` API, preserving the frozen topic names from the spec.
 
+See the [admin key operations runbook](docs/for-maintainers.md#admin-key-operations-runbook)
+for custody, handover, sweep monitoring and incident response.
+
 ## Contributing
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the

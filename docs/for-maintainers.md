@@ -165,3 +165,80 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Admin key operations runbook
+
+### Custody and backup
+
+The admin key controls disputes, fixed shares, vesting and sweeps; the oracle
+key posts roots and triggers fixed distributions. Neither can be changed after
+`initialize` in the current contract. For Testnet, keep each key in a separate
+Stellar identity used only for that role. For Mainnet, use a hardware-backed or
+multi-party signer and document the signer set before deployment; never commit
+a secret key to the repository.
+
+### Handover procedure
+
+There is no on-chain rotation entry point in the current contract. Until one is
+added, handover means transferring custody of the existing secret to the new
+operator:
+
+1. The outgoing operator generates a new local identity for the incoming
+   operator and records its public address.
+2. Transfer the secret through an encrypted, access-controlled channel and
+   confirm the public address matches.
+3. Verify the new custodian can sign a harmless read/simulation call and that
+   the old device no longer holds the secret.
+4. Update the internal key register and record the handover date.
+5. File a follow-up issue for any missing on-chain rotation entry point.
+
+### What the admin can and cannot do
+
+The admin can replace a cycle root once inside the 24h window, configure fixed
+shares, create vesting schedules, and request/execute/cancel sweeps. A single
+transaction cannot execute a sweep immediately: the 72-hour timelock is
+enforced by `requested_at`. The admin cannot claim contributor funds, replace a
+root after claims start, or sweep funds reserved for credited balances or
+vesting.
+
+### Sweep monitoring and 72-hour response window
+
+Alert on every `sweep_requested` event. After a request, contributors have 72
+hours to withdraw credited balances and claim vested amounts before
+`execute_sweep` can move free funds. Investigate requests that were not
+expected and use `cancel_sweep` if compromised; remember overwriting restarts
+the clock.
+
+### Admin-key incident checklist
+
+- [ ] Confirm the incident and identify the affected key (admin or oracle).
+- [ ] Check recent events: `cycle_root_replaced`, `fixed_shares_configured`,
+      `vesting_created`, `sweep_requested`, `sweep_executed`.
+- [ ] Cancel any pending sweep if the admin key is suspect.
+- [ ] Pause oracle operations; post no new roots until resolved.
+- [ ] Notify maintainers and document the transaction hashes.
+- [ ] Move to a new deployment if rotation is not available on-chain.
+
+## Verifying the deployed Testnet contract address
+
+1. Fetch the wasm hash from Stellar Expert (contract page, WASM tab) or with
+   `stellar contract info --id <VAULT_CONTRACT_ID> --network testnet`.
+2. Build locally with `stellar contract build --package splitstream-vault` and
+   compare `sha256sum target/wasm32v1-none/release/splitstream_vault.wasm` with
+   the on-chain wasm hash.
+3. Compare the admin, oracle and token addresses against the table below and
+   against `initialize` transaction events. There is no view that returns admin,
+   oracle or token directly.
+4. No private keys or secrets belong in this document.
+
+| Field | Expected Testnet value |
+|---|---|
+| Vault contract | `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` |
+| Token contract | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+| Admin | `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54` |
+| Oracle | `GAW3G4BHBS37J2V3TBX4FGTIY3JXUF6YG44AAQDRV7QE2KHBEMROMJVX` |
+
+## Upgrades
+
+Follow the [upgrade and migration guide template](upgrades.md) for every
+contract upgrade.

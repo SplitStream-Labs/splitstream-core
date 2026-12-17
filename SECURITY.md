@@ -37,6 +37,12 @@ weekly by schedule. This scan does not replace `cargo audit` for known
 RustSec advisories, and it is not a substitute for the private reporting
 process above.
 
+## Operations and scanning
+
+- [Admin key operations runbook](docs/for-maintainers.md#admin-key-operations-runbook)
+- [Malware scanner and allowlist policy](docs/security-scanning.md)
+- [Verify the deployed Testnet contract address](docs/for-maintainers.md#verifying-the-deployed-testnet-contract-address)
+
 ## Audit status
 
 SplitStreamVault has **not** undergone an independent third-party security

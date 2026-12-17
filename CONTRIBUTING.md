@@ -57,6 +57,11 @@ verification — treat it as a breaking protocol change.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
 
+## Security and upgrade references
+
+- [Repository malware scanner and allowlist policy](docs/security-scanning.md)
+- [Upgrade and migration guide template](docs/upgrades.md)
+
 ## Testing
 
 - One test module per feature in `test.rs`: deposit/pull-payment claims,
