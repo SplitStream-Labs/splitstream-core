@@ -18,8 +18,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
 | `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Rejects claims before the window closes, double claims, bad proofs, and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
 | `withdraw` | contributor | `contributor: Address` | Pays out the full claimable balance. Zeroes the stored balance and drops the `CreditedTotal` liability before the token transfer (checks-effects-interactions). Rejects an empty balance with `InsufficientBalance`. Bumps instance TTL. | `withdrawn(contributor, balance)` |
-| `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal`. Bumps instance TTL. | `fixed_shares_configured(shares)`; data payload is the share list, topic is the bare symbol |
-| `distribute_fixed` | oracle | `amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
+| `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 or more than `MAX_FIXED_SHARES = 32` recipients with `InvalidShareTotal`. Bumps instance TTL. | `fixed_shares_configured(shares)`; data payload is the share list, topic is the bare symbol |
+| `distribute_fixed` | oracle | `amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. The recipient loop is bounded by `MAX_FIXED_SHARES = 32`. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
 | `admin_distribute_fixed` | admin | `amount: i128` | Same body, event and errors as `distribute_fixed`; only the authorization differs. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
 | `create_vesting` | admin | `contributor: Address, total: i128, duration_ledgers: u32` | Creates or re-creates a linear schedule, preserving any already-claimed amount. Rejects `total <= 0`, `duration_ledgers == 0`, or a `total` below the already-claimed amount with `InvalidAmount`. Adjusts `VestingReserved` by the change in outstanding liability. Bumps instance TTL. | `vesting_created(contributor, total, duration_ledgers)` |
 | `claim_vested` | contributor | `contributor: Address` → `i128` | Transfers the newly vested amount directly, decreasing `VestingReserved` by the same amount. The formula is `vested = total * min(sequence - start_ledger, duration_ledgers) / duration_ledgers` with truncation toward zero; it pays directly, not into the pull-payment balance. Returns the amount claimed; `0` means nothing new has vested and is not an error. Bumps instance TTL. | `vested_claimed(contributor, claimable)`; none when the amount is 0 |
@@ -62,6 +62,18 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | `sweep_executed` | `to, amount` | none | `execute_sweep` |
 | `sweep_timelock_changed` | `old, new` (seconds, `u64`) | none | `set_sweep_timelock` |
 | `sweep_cancelled` | `to, amount` | none | `cancel_sweep` (only when a request existed; carries the discarded recipient and amount) |
+
+### Fixed-share recipient limit
+
+`configure_fixed_shares` accepts at most `MAX_FIXED_SHARES = 32` recipients
+(`contracts/vault/src/fixed_split.rs`); a longer list is rejected with
+`InvalidShareTotal` (9) even if its basis points sum to 10 000. The bound keeps
+the `distribute_fixed` / `admin_distribute_fixed` recipient loop inside one
+transaction's resource budget. Measured cost at the maximum (32 recipients,
+`distribute_fixed_at_max_recipients_is_bounded_and_measured` in `test.rs`,
+native test host, soroban-sdk 29.0.1): **2,258,748 CPU instructions** and
+**328,947 bytes** of memory — about 0.56% of the 400,000,000-instruction mainnet
+limit and 0.78% of the 41,943,040-byte memory limit.
 
 Example: decode `claim_credited` with the SDK by matching the topic tuple and
 reading the topic fields:
@@ -123,7 +135,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 6 | `AlreadyClaimed` | This contributor has already claimed for this cycle. |
 | 7 | `InvalidProof` | The submitted Merkle proof does not match the stored root. |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. |
-| 9 | `InvalidShareTotal` | The fixed-share basis points do not sum to 10 000. |
+| 9 | `InvalidShareTotal` | The fixed-share basis points do not sum to 10 000, or more than `MAX_FIXED_SHARES` (32) recipients are configured. |
 | 10 | `SweepNotReady` | The configured sweep timelock (default 72h, floor 24h) has not elapsed. |
 | 11 | `NoSweepPending` | There is no pending sweep request. |
 | 12 | `InvalidAmount` | The amount is not valid for this operation; also returned by `set_sweep_timelock` for a value below the 24h floor. |
@@ -224,7 +236,7 @@ TTL additions:
 | 6 | `AlreadyClaimed` | Contributor already claimed for this cycle. | Do not claim again. | Client |
 | 7 | `InvalidProof` | Proof does not match the stored root or leaf encoding. | Rebuild the proof from the current manifest. | Client |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. | Claim first or check `get_balance`. | Client |
-| 9 | `InvalidShareTotal` | Fixed shares do not sum to 10,000 bps. | Fix the share list. | Maintainer |
+| 9 | `InvalidShareTotal` | Fixed shares do not sum to 10,000 bps or exceed `MAX_FIXED_SHARES` (32) recipients. | Use at most 32 recipients and fix the share list. | Maintainer |
 | 10 | `SweepNotReady` | The sweep timelock (default 72h, floor 24h) has not elapsed. | Wait until `max(unlock snapshot, requested_at + get_sweep_timelock())`. | Maintainer |
 | 11 | `NoSweepPending` | No sweep request exists. | Call `request_sweep` first. | Maintainer |
 | 12 | `InvalidAmount` | Amount is zero, negative or otherwise invalid, or a sweep timelock is below the 24h floor. | Send a positive integer amount or `secs >= 86_400`. | Client |

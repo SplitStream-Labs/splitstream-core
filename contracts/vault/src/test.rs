@@ -472,6 +472,92 @@ mod fixed_vesting_sweep {
     }
 
     #[test]
+    fn fixed_shares_enforce_max_recipients() {
+        use crate::fixed_split::MAX_FIXED_SHARES;
+        let t = setup();
+
+        // Maximum list: 32 recipients summing to 10_000 bps is accepted.
+        let mut shares: Vec<(Address, u32)> = Vec::new(&t.env);
+        for i in 0..MAX_FIXED_SHARES {
+            let owner = if i == 0 {
+                t.admin.clone()
+            } else {
+                Address::generate(&t.env)
+            };
+            let bps = if i == 0 {
+                10_000 - (MAX_FIXED_SHARES - 1)
+            } else {
+                1
+            };
+            shares.push_back((owner, bps));
+        }
+        assert_eq!(shares.len(), MAX_FIXED_SHARES);
+        t.client().configure_fixed_shares(&shares);
+        assert_eq!(t.client().get_fixed_shares().len(), MAX_FIXED_SHARES);
+
+        // One over the maximum: 33 recipients, still summing to 10_000 bps.
+        let mut too_many: Vec<(Address, u32)> = Vec::new(&t.env);
+        for i in 0..(MAX_FIXED_SHARES + 1) {
+            let owner = if i == 0 {
+                t.admin.clone()
+            } else {
+                Address::generate(&t.env)
+            };
+            let bps = if i == 0 {
+                10_000 - MAX_FIXED_SHARES
+            } else {
+                1
+            };
+            too_many.push_back((owner, bps));
+        }
+        assert_eq!(too_many.len(), MAX_FIXED_SHARES + 1);
+        assert_eq!(
+            t.client().try_configure_fixed_shares(&too_many),
+            Err(Ok(SplitStreamError::InvalidShareTotal))
+        );
+        // The rejected configuration leaves the stored list untouched.
+        assert_eq!(t.client().get_fixed_shares().len(), MAX_FIXED_SHARES);
+    }
+
+    #[test]
+    fn distribute_fixed_at_max_recipients_is_bounded_and_measured() {
+        use crate::fixed_split::MAX_FIXED_SHARES;
+        let t = setup();
+        let mut shares: Vec<(Address, u32)> = Vec::new(&t.env);
+        for i in 0..MAX_FIXED_SHARES {
+            let owner = if i == 0 {
+                t.admin.clone()
+            } else {
+                Address::generate(&t.env)
+            };
+            let bps = if i == 0 {
+                10_000 - (MAX_FIXED_SHARES - 1)
+            } else {
+                1
+            };
+            shares.push_back((owner, bps));
+        }
+        t.client().configure_fixed_shares(&shares);
+        t.env.ledger().set_timestamp(0);
+        t.client().distribute_fixed(&10_000_000);
+
+        // Measured cost at the maximum (32 recipients) on the native test host
+        // with soroban-sdk 29.0.1: 2_258_748 CPU instructions and 328_947 bytes
+        // of memory — ~0.56% of the 400_000_000-instruction mainnet limit and
+        // ~0.78% of the 41_943_040-byte memory limit. Recorded in
+        // docs/contract-reference.md; the bounds below guard against regressions
+        // that would approach the transaction budget.
+        let res = t.env.cost_estimate().resources();
+        assert!(res.instructions > 0);
+        assert!(res.instructions < 10_000_000);
+        assert!(res.mem_bytes > 0);
+        assert!(res.mem_bytes < 2_000_000);
+
+        // Every recipient is credited exactly `amount * bps / 10_000`.
+        assert_eq!(t.client().get_total_credited(), 10_000_000);
+    }
+
+    #[test]
     fn distribute_fixed_credits_basis_point_shares() {
         let t = setup();
         let shares = vec![

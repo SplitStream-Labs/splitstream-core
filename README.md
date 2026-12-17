@@ -145,7 +145,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `challenge_and_replace_root(cycle_id, new_root, new_total_amount)` | admin | Replaces the root within the dispute window (once). |
 | `credit_claim(contributor, cycle_id, amount, proof)` | contributor | Verifies the Merkle proof and credits the claimable balance. |
 | `withdraw(contributor)` | contributor | Pays out the claimable balance (checks-effects-interactions). |
-| `configure_fixed_shares(shares)` | admin | Sets the bps split list (must sum to 10_000). |
+| `configure_fixed_shares(shares)` | admin | Sets the bps split list (must sum to 10_000; at most `MAX_FIXED_SHARES = 32` recipients). |
 | `distribute_fixed(amount)` | oracle | Credits each recipient `amount * bps / 10_000`. |
 | `admin_distribute_fixed(amount)` | admin | Manual distribution; same body/events as `distribute_fixed`. |
 | `create_vesting(contributor, total, duration_ledgers)` | admin | Creates/re-creates a linear vesting schedule (preserves `claimed`). |
@@ -217,6 +217,12 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
   amount against the token balance minus `CreditedTotal` and
   `VestingReserved`, and fails with `InsufficientFreeFunds` otherwise. Without
   it a 72-hour timelock only delays draining funds that are already owed.
+- **Fixed shares are capped at 32 recipients.** `configure_fixed_shares`
+  rejects more than `MAX_FIXED_SHARES = 32` recipients with
+  `InvalidShareTotal`, so the `distribute_fixed` loop always fits one
+  transaction's budget (measured at the maximum: 2,258,748 CPU instructions and
+  328,947 bytes, under 1% of mainnet limits — see the
+  [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)).
 - **The sweep timelock is configurable with a 24h floor.** `set_sweep_timelock`
   (admin-only) stores a delay of at least `MIN_SWEEP_TIMELOCK_SECS = 86_400`
   (24h) and emits `sweep_timelock_changed(old, new)`. Existing deployments keep

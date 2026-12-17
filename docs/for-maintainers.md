@@ -27,6 +27,9 @@ Rules and gotchas:
 
 - The basis points must sum to **exactly** 10 000, or the call fails with
   `InvalidShareTotal` (9). 9 999 is as invalid as 5 001.
+- The list may hold at most `MAX_FIXED_SHARES = 32` recipients; a longer list
+  also fails with `InvalidShareTotal` (9), bounding the distribution loop to
+  one transaction's budget.
 - An empty list sums to 0 and is therefore also rejected. You cannot clear the
   split list once configured — you can only replace it with another list that
   sums to 10 000.
