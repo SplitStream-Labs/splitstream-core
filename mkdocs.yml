@@ -95,8 +95,8 @@ nav:
       - For maintainers: core/for-maintainers.md
       - Developer guide: core/developer-guide.md
       - Contributing: core/contributing.md
-      - Glossary: core/glossary.md
-      - FAQ: core/faq.md
+      - Upgrades: core/upgrades.md
+      - Security scanning: core/security-scanning.md
   - splitstream-actions:
       - Introduction: actions/introduction.md
       - How it works: actions/how-it-works.md

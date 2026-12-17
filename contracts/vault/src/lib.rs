@@ -31,7 +31,7 @@ extern crate std;
 mod claims;
 mod errors;
 mod fixed_split;
-mod merkle;
+pub mod merkle;
 mod storage;
 mod sweep;
 mod types;
@@ -273,6 +273,13 @@ impl SplitStreamVault {
     /// Challenge-window state for a cycle, if posted.
     pub fn get_cycle_info(env: Env, cycle_id: u64) -> Option<CycleInfo> {
         storage::get_cycle_info(&env, cycle_id)
+    }
+
+    /// Merkle root of a cycle's payout manifest, or `None` when the cycle has
+    /// not been posted. Matches `get_cycle_info(cycle_id).root` before and
+    /// after a replacement.
+    pub fn get_cycle_root(env: Env, cycle_id: u64) -> Option<BytesN<32>> {
+        storage::get_cycle_root(&env, cycle_id)
     }
 
     /// Whether a contributor has already claimed for a cycle.
