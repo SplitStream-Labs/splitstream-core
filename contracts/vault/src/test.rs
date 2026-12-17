@@ -1065,3 +1065,40 @@ mod cycle_root_and_ttl {
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
     }
 }
+
+mod metadata {
+    use super::*;
+    use crate::types::{CONTRACT_AUTHOR, CONTRACT_NAME, CONTRACT_VERSION};
+    use soroban_sdk::String;
+
+    #[test]
+    fn get_metadata_returns_compile_time_constants() {
+        let t = setup();
+        let meta = t.client().get_metadata();
+        assert_eq!(meta.name, String::from_str(&t.env, CONTRACT_NAME));
+        assert!(CONTRACT_NAME.contains("SplitStreamVault"));
+        assert_eq!(meta.version, String::from_str(&t.env, CONTRACT_VERSION));
+        assert_eq!(meta.version, t.client().get_version());
+        assert_eq!(meta.author, String::from_str(&t.env, CONTRACT_AUTHOR));
+    }
+
+    #[test]
+    fn get_metadata_is_read_only_and_needs_no_storage() {
+        // An uninitialized vault has no Admin/Oracle/Token entries, so this
+        // also proves the view reads compile-time constants only.
+        let env = Env::default();
+        let contract_id = env.register(SplitStreamVault, ());
+        let client = SplitStreamVaultClient::new(&env, &contract_id);
+
+        let meta = client.get_metadata();
+        assert_eq!(meta.name, String::from_str(&env, CONTRACT_NAME));
+        assert_eq!(meta.version, client.get_version());
+        assert_eq!(meta.author, String::from_str(&env, CONTRACT_AUTHOR));
+        assert!(env
+            .events()
+            .all()
+            .filter_by_contract(&contract_id)
+            .events()
+            .is_empty());
+    }
+}

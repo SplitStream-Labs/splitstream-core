@@ -42,11 +42,13 @@ mod property_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Symbol, Vec,
+};
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{ClaimContext, ContractMetadata, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -332,6 +334,23 @@ impl SplitStreamVault {
     /// Amount still owed under vesting schedules (`sum(total - claimed)`).
     pub fn get_vesting_reserved(env: Env) -> i128 {
         storage::get_vesting_reserved(&env)
+    }
+
+    /// Contract version string. Matches `get_metadata().version`. Read-only:
+    /// built from a compile-time constant, no storage access.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, types::CONTRACT_VERSION)
+    }
+
+    /// Contract identity (`name`, `version`, `author`) for explorers, wallets
+    /// and SDKs. Read-only: built from compile-time constants, no storage
+    /// access and no TTL bump.
+    pub fn get_metadata(env: Env) -> ContractMetadata {
+        ContractMetadata {
+            name: String::from_str(&env, types::CONTRACT_NAME),
+            version: String::from_str(&env, types::CONTRACT_VERSION),
+            author: String::from_str(&env, types::CONTRACT_AUTHOR),
+        }
     }
 
     /// Token balance the vault actually controls: credited balances plus
