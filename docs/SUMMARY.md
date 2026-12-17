@@ -9,3 +9,5 @@ settlement logic itself. Read in this order:
 4. [For maintainers](for-maintainers.md) — the admin operations: fixed splits, vesting schedules, disputes, and sweeps.
 5. [Developer guide](developer-guide.md) — toolchain, build and test commands, and deployment steps.
 6. [Contributing](contributing.md) — the cross-repo contract this repo's interface is part of, and how to land changes.
+7. [Glossary](glossary.md) — definitions of cycle, root, manifest, challenge window, sweep and other terms.
+8. [FAQ](faq.md) — common questions for contributors, maintainers and integrators.

@@ -56,3 +56,37 @@ pub struct SweepRequestData {
     /// measured from this instant.
     pub requested_at: u64,
 }
+
+/// Frozen event topic names (part of the cross-repo ABI). Every emit site and
+/// test uses these constants so a typo cannot silently change the topic.
+pub const EVENT_INITIALIZED: &str = "initialized";
+pub const EVENT_DEPOSIT: &str = "deposit";
+pub const EVENT_CYCLE_POSTED: &str = "cycle_posted";
+pub const EVENT_CYCLE_ROOT_REPLACED: &str = "cycle_root_replaced";
+pub const EVENT_CLAIM_CREDITED: &str = "claim_credited";
+pub const EVENT_WITHDRAWN: &str = "withdrawn";
+pub const EVENT_FIXED_SHARES_CONFIGURED: &str = "fixed_shares_configured";
+pub const EVENT_FIXED_DISTRIBUTED: &str = "fixed_distributed";
+pub const EVENT_VESTING_CREATED: &str = "vesting_created";
+pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
+pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
+pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
+pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+
+/// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimContext {
+    /// Stored cycle root, or `None` when the cycle has not been posted.
+    pub root: Option<BytesN<32>>,
+    /// Total amount committed for the cycle; `0` when unposted.
+    pub total_amount: i128,
+    /// Timestamp the root was posted; `0` when unposted.
+    pub posted_at: u64,
+    /// Whether claims are open right now under the challenge-window rule.
+    pub claims_open: bool,
+    /// Whether this contributor already claimed for this cycle.
+    pub claimed: bool,
+    /// Contributor's current pull-payment balance.
+    pub balance: i128,
+}

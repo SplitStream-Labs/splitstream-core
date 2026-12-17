@@ -14,7 +14,7 @@ use soroban_sdk::{
 use crate::errors::SplitStreamError;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
-use crate::types::CHALLENGE_WINDOW_SECS;
+use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT};
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
@@ -152,7 +152,12 @@ mod deposit_claims {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, "deposit"), t.admin.clone(), 1_000_i128).into_val(&t.env),
+                    (
+                        Symbol::new(&t.env, EVENT_DEPOSIT),
+                        t.admin.clone(),
+                        1_000_i128
+                    )
+                        .into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -985,5 +990,47 @@ mod auth {
             client.try_credit_claim(&admin, &1, &100, &proof),
             Err(Ok(SplitStreamError::InvalidProof))
         );
+    }
+}
+
+mod claim_context {
+    use super::*;
+
+    #[test]
+    fn batch_claim_context_covers_unposted_open_and_claimed_states() {
+        let t = setup();
+        let client = t.client();
+        let contributor = Address::generate(&t.env);
+
+        let unposted = client.get_claim_context(&1, &contributor);
+        assert_eq!(unposted.root, None);
+        assert_eq!(unposted.total_amount, 0);
+        assert!(!unposted.claims_open);
+        assert!(!unposted.claimed);
+        assert_eq!(unposted.balance, 0);
+
+        let manifest = [(contributor.clone(), 400_i128)];
+        let (root, entries) = build_manifest(&t.env, &manifest);
+        t.env.ledger().set_timestamp(100);
+        client.post_cycle_root(&1, &root, &400);
+
+        let closed = client.get_claim_context(&1, &contributor);
+        assert_eq!(closed.root, Some(root.clone()));
+        assert_eq!(closed.total_amount, 400);
+        assert_eq!(closed.posted_at, 100);
+        assert!(!closed.claims_open);
+
+        t.env.ledger().set_timestamp(100 + CHALLENGE_WINDOW_SECS);
+        fund_vault(&t, 400);
+        let open = client.get_claim_context(&1, &contributor);
+        assert!(open.claims_open);
+        assert!(!open.claimed);
+
+        let proof = proof_for(&entries, &contributor);
+        client.credit_claim(&contributor, &1, &400, proof);
+        let claimed = client.get_claim_context(&1, &contributor);
+        assert!(claimed.claims_open);
+        assert!(claimed.claimed);
+        assert_eq!(claimed.balance, 400);
     }
 }

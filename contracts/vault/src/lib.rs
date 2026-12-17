@@ -45,7 +45,8 @@ mod test;
 use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
 
 pub use crate::errors::SplitStreamError;
-pub use crate::types::{CycleInfo, SweepRequestData, VestingData};
+use crate::types::*;
+pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -74,7 +75,7 @@ impl SplitStreamVault {
 
         env.events().publish(
             (
-                Symbol::new(&env, "initialized"),
+                Symbol::new(&env, EVENT_INITIALIZED),
                 admin.clone(),
                 oracle.clone(),
                 token.clone(),
@@ -98,7 +99,7 @@ impl SplitStreamVault {
         token::TokenClient::new(&env, &token).transfer(&from, &to, &amount);
 
         env.events()
-            .publish((Symbol::new(&env, "deposit"), from.clone(), amount), ());
+            .publish((Symbol::new(&env, EVENT_DEPOSIT), from.clone(), amount), ());
         Ok(())
     }
 
@@ -129,7 +130,7 @@ impl SplitStreamVault {
 
         env.events().publish(
             (
-                Symbol::new(&env, "cycle_posted"),
+                Symbol::new(&env, EVENT_CYCLE_POSTED),
                 cycle_id,
                 root.clone(),
                 total_amount,
@@ -177,7 +178,7 @@ impl SplitStreamVault {
 
         env.events().publish(
             (
-                Symbol::new(&env, "cycle_root_replaced"),
+                Symbol::new(&env, EVENT_CYCLE_ROOT_REPLACED),
                 cycle_id,
                 new_root.clone(),
                 new_total_amount,
@@ -277,6 +278,33 @@ impl SplitStreamVault {
     /// Whether a contributor has already claimed for a cycle.
     pub fn has_claimed(env: Env, cycle_id: u64, contributor: Address) -> bool {
         storage::get_cycle_claimed(&env, cycle_id, &contributor)
+    }
+
+    /// One-call claim snapshot for SDKs: root, total, posted_at, whether
+    /// claims are open, whether this contributor claimed, and their balance.
+    /// Read-only: no storage writes and no TTL bump.
+    pub fn get_claim_context(env: Env, cycle_id: u64, contributor: Address) -> ClaimContext {
+        let info = storage::get_cycle_info(&env, cycle_id);
+        let (root, total_amount, posted_at, claims_open) = match info {
+            Some(c) => {
+                let elapsed = env.ledger().timestamp().saturating_sub(c.posted_at);
+                (
+                    Some(c.root),
+                    c.total_amount,
+                    c.posted_at,
+                    elapsed >= types::CHALLENGE_WINDOW_SECS,
+                )
+            }
+            None => (None, 0, 0, false),
+        };
+        ClaimContext {
+            root,
+            total_amount,
+            posted_at,
+            claims_open,
+            claimed: storage::get_cycle_claimed(&env, cycle_id, &contributor),
+            balance: storage::get_balance(&env, &contributor),
+        }
     }
 
     /// Vesting schedule for a contributor, if any.
