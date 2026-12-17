@@ -210,6 +210,11 @@ These are deliberate, documented decisions (each noted in its commit message):
   `"cycle_root_replaced"`) via the (deprecated-but-supported)
   `Events::publish` API, preserving the frozen topic names from the spec.
 
+While the audit is pending, see the
+[audit readiness checklist](docs/audit-readiness.md). Deployments must use the
+official SAC or a reviewed SEP-41 token; see the
+[token trust anchor](SECURITY.md#token-trust-anchor).
+
 ## Contributing
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the

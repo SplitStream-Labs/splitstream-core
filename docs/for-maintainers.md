@@ -165,3 +165,8 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Monitoring
+
+See the [monitoring spec and alert thresholds](monitoring.md) for vault events,
+sweep alerts and the missed-heartbeat rule.

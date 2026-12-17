@@ -7,8 +7,9 @@
 #![cfg(test)]
 
 use soroban_sdk::{
+    contract, contractimpl,
     testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
-    token, vec, Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
+    token, vec, Address, BytesN, Env, IntoVal, MuxedAddress, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
@@ -134,6 +135,78 @@ fn fund_vault(t: &TestEnv, amount: i128) {
     t.sac().mint(&t.admin, &amount);
     t.client().deposit(&t.admin, &amount);
 }
+#[contract]
+pub struct MockToken;
+
+#[contractimpl]
+impl MockToken {
+    pub fn set_behavior(env: Env, mode: u32, vault: Address, target: Address) {
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "mode"), &mode);
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "vault"), &vault);
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "target"), &target);
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "count"), &0_u32);
+    }
+    pub fn balance(env: Env, _id: Address) -> i128 {
+        let mode: u32 = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "mode"))
+            .unwrap_or(0);
+        if mode == 2 {
+            1_000_000
+        } else {
+            0
+        }
+    }
+    pub fn transfer(env: Env, _from: Address, _to: MuxedAddress, _amount: i128) {
+        let mode: u32 = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "mode"))
+            .unwrap_or(0);
+        match mode {
+            1 => panic!("mock token: transfer failed"),
+            2 => panic!("mock token: insufficient real balance"),
+            3 => {
+                let vault: Address = env
+                    .storage()
+                    .instance()
+                    .get(&Symbol::new(&env, "vault"))
+                    .unwrap();
+                let target: Address = env
+                    .storage()
+                    .instance()
+                    .get(&Symbol::new(&env, "target"))
+                    .unwrap();
+                let _ = SplitStreamVaultClient::new(&env, &vault).try_withdraw(&target);
+                let count: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&Symbol::new(&env, "count"))
+                    .unwrap_or(0);
+                env.storage()
+                    .instance()
+                    .set(&Symbol::new(&env, "count"), &(count + 1));
+            }
+            _ => {}
+        }
+    }
+    pub fn transfer_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&Symbol::new(&env, "count"))
+            .unwrap_or(0)
+    }
+}
+
 mod deposit_claims {
     use super::*;
 
@@ -985,5 +1058,85 @@ mod auth {
             client.try_credit_claim(&admin, &1, &100, &proof),
             Err(Ok(SplitStreamError::InvalidProof))
         );
+    }
+}
+
+mod malicious_token {
+    use super::*;
+
+    fn setup_with_mock() -> (
+        Env,
+        SplitStreamVaultClient<'static>,
+        Address,
+        Address,
+        MockTokenClient<'static>,
+    ) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let token_id = env.register(MockToken, ());
+        let vault_id = env.register(SplitStreamVault, ());
+        let vault = SplitStreamVaultClient::new(&env, &vault_id);
+        vault.initialize(&admin, &oracle, &token_id);
+        let token = MockTokenClient::new(&env, &token_id);
+        (env, vault, admin, vault_id, token)
+    }
+
+    #[test]
+    fn reverting_transfer_leaves_accounting_unchanged() {
+        let (_env, vault, admin, _vault_id, token) = setup_with_mock();
+        let shares = vec![&_env, (admin.clone(), 10_000_u32)];
+        vault.configure_fixed_shares(&shares);
+        vault.distribute_fixed(&100);
+        assert_eq!(vault.get_balance(&admin), 100);
+        assert_eq!(vault.get_total_credited(), 100);
+
+        token.set_behavior(&1, &_vault_id, &admin);
+        assert!(vault.try_withdraw(&admin).is_err());
+        // Failed invocation rolls back; accounting is unchanged and no double credit.
+        assert_eq!(vault.get_balance(&admin), 100);
+        assert_eq!(vault.get_total_credited(), 100);
+    }
+
+    #[test]
+    fn non_transferring_token_does_not_corrupt_balances() {
+        let (_env, vault, admin, vault_id, token) = setup_with_mock();
+        let shares = vec![&_env, (admin.clone(), 10_000_u32)];
+        vault.configure_fixed_shares(&shares);
+        vault.distribute_fixed(&100);
+        token.set_behavior(&0, &vault_id, &admin); // transfer returns without moving tokens
+        vault.withdraw(&admin);
+        assert_eq!(vault.get_balance(&admin), 0);
+        assert_eq!(vault.get_total_credited(), 0);
+        assert_eq!(vault.get_available_funds(), 0);
+    }
+
+    #[test]
+    fn reentrant_withdraw_cannot_double_pay() {
+        let (_env, vault, admin, vault_id, token) = setup_with_mock();
+        let shares = vec![&_env, (admin.clone(), 10_000_u32)];
+        vault.configure_fixed_shares(&shares);
+        vault.distribute_fixed(&100);
+        token.set_behavior(&3, &vault_id, &admin);
+        vault.withdraw(&admin);
+        assert_eq!(token.transfer_count(), 1);
+        assert_eq!(vault.get_balance(&admin), 0);
+        assert_eq!(vault.get_total_credited(), 0);
+    }
+
+    #[test]
+    fn false_balance_cannot_execute_unsupported_sweep() {
+        let (_env, vault, admin, vault_id, token) = setup_with_mock();
+        token.set_behavior(&2, &vault_id, &admin);
+        vault.request_sweep(&admin, &900);
+        _env.ledger()
+            .set_timestamp(CHALLENGE_WINDOW_SECS + SWEEP_TIMELOCK_SECS);
+        // Reported balance is 1_000_000 but the token rejects the transfer for
+        // lack of real balance; the request must remain pending and clean.
+        assert!(vault.try_execute_sweep().is_err());
+        assert!(_env.as_contract(&vault_id, || {
+            crate::storage::get_sweep_request(&_env).is_ok()
+        }));
     }
 }
