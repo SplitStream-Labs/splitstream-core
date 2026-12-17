@@ -161,3 +161,17 @@ writers and its TTL constant. Treat the keys as frozen ABI.
 
 Indexers should read the [event schema table](contract-reference.md#event-schema-for-indexers).
 Topic names are frozen ABI; payload fields and order are documented there.
+
+## Documentation checks
+
+`scripts/check_docs_nav.py` guards the unified documentation site's navigation;
+it runs in `.github/workflows/docs.yml` and is covered by
+`python3 -m unittest discover -s scripts -v`.
+
+- `scripts/check_docs_nav.py` — checks that every markdown page under `docs/`
+  (other than `SUMMARY.md`) appears in both `mkdocs.yml` `nav:` and
+  `docs/SUMMARY.md`, that every `docs-hub/` page appears in `mkdocs.yml`, and
+  that every nav entry points at an existing file. Sibling `actions/` and
+  `sdk-cli/` entries are verified when the sibling repositories are checked
+  out under `siblings/` (as in the docs workflow). Run:
+  `python3 scripts/check_docs_nav.py`.

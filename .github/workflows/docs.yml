@@ -16,6 +16,7 @@ on:
       - mkdocs.yml
       - requirements-docs.txt
       - scripts/assemble_docs.py
+      - scripts/check_docs_nav.py
       - assets/**
       - .github/workflows/docs.yml
   pull_request:
@@ -26,6 +27,7 @@ on:
       - mkdocs.yml
       - requirements-docs.txt
       - scripts/assemble_docs.py
+      - scripts/check_docs_nav.py
       - assets/**
       - .github/workflows/docs.yml
   workflow_dispatch:
@@ -83,6 +85,9 @@ jobs:
             --hub docs-hub \
             --assets assets \
             --out .docs-build/docs
+
+      - name: Check docs navigation
+        run: python3 scripts/check_docs_nav.py
 
       # Enables GitHub Pages on the repository the first time this workflow
       # runs, using the workflow's own `pages: write` token. Without this, a
