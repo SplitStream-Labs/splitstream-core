@@ -18,7 +18,7 @@ use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
 use crate::types::{
     CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_DEPOSITS_PAUSED_CHANGED,
-    EVENT_VESTING_CREATED,
+    EVENT_FIXED_SHARES_CONFIGURED, EVENT_VESTING_CREATED,
 };
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
@@ -469,6 +469,48 @@ mod fixed_vesting_sweep {
             (t.oracle.clone(), 5_000_u32),
         ];
         t.client().configure_fixed_shares(&good);
+        assert_eq!(t.client().get_fixed_shares(), good);
+    }
+
+    #[test]
+    fn fixed_shares_configured_reports_count_and_total_bps() {
+        let t = setup();
+        let good = vec![
+            &t.env,
+            (t.admin.clone(), 5_000_u32),
+            (t.oracle.clone(), 3_000_u32),
+            (t.contract_id.clone(), 2_000_u32),
+        ];
+        t.client().configure_fixed_shares(&good);
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_FIXED_SHARES_CONFIGURED),
+                        3_u32,
+                        10_000_u32,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        // The stored share format is unchanged.
+        assert_eq!(t.client().get_fixed_shares(), good);
+
+        // A rejected configuration emits nothing and leaves storage untouched.
+        let bad = vec![&t.env, (t.admin.clone(), 9_999_u32)];
+        assert_eq!(
+            t.client().try_configure_fixed_shares(&bad),
+            Err(Ok(SplitStreamError::InvalidShareTotal))
+        );
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![&t.env]
+        );
         assert_eq!(t.client().get_fixed_shares(), good);
     }
 

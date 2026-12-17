@@ -21,6 +21,7 @@ pub(crate) fn configure_fixed_shares(
     admin.require_auth();
     storage::bump_instance(env);
 
+    let count = shares.len();
     let mut sum: u64 = 0;
     for (_address, bps) in shares.iter() {
         sum += u64::from(bps);
@@ -28,11 +29,18 @@ pub(crate) fn configure_fixed_shares(
     if sum != 10_000 {
         return Err(SplitStreamError::InvalidShareTotal);
     }
+    // Both values are computed from the validated list, never trusted from
+    // the caller. A rejected list returns above without emitting anything.
+    let total_bps = u32::try_from(sum).map_err(|_| SplitStreamError::InvalidShareTotal)?;
 
     storage::set_fixed_shares(env, shares);
     env.events().publish(
-        (Symbol::new(env, EVENT_FIXED_SHARES_CONFIGURED),),
-        shares.clone(),
+        (
+            Symbol::new(env, EVENT_FIXED_SHARES_CONFIGURED),
+            count,
+            total_bps,
+        ),
+        (),
     );
     Ok(())
 }
