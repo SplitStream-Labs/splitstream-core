@@ -75,11 +75,15 @@ The vault holds pooled funds in a single SEP-41 token. Actors and trust
 boundaries:
 
 - **Admin** — governance: initializes the vault, replaces cycle roots within
-  the dispute window, configures fixed shares, creates vesting schedules, and
-  requests/executes/cancels sweeps. A compromised admin key cannot instantly
-  drain the pool: sweeps are subject to a 72-hour timelock, and the admin
-  cannot override the oracle's dispute window (root replacement is admin-only
-  but bounded by the 24h window and one-replacement rule).
+  the dispute window, configures fixed shares, creates vesting schedules,
+  requests/executes/cancels sweeps, rotates the oracle, and hands over the
+  admin key via the two-step `transfer_admin` / `accept_admin` handover. A
+  compromised admin key cannot instantly drain the pool: sweeps are subject to
+  a 72-hour timelock, and the admin cannot override the oracle's dispute window
+  (root replacement is admin-only but bounded by the 24h window and
+  one-replacement rule). Handover requires the incoming admin's signature, so
+  a stolen admin key cannot silently assign a successor; the old admin keeps
+  its powers until the successor accepts.
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
   challengeable by the admin for 24h before any claim can extract funds. See
@@ -117,6 +121,15 @@ boundaries:
 11. **No entry point can be bricked by a lapsed instance TTL** — every
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
+12. **Admin handover requires the incoming key's consent** — `transfer_admin`
+   only records `PendingAdmin`; `accept_admin` requires the pending admin's
+   authorization, the old admin keeps all powers until acceptance, and a
+   second `accept_admin` fails with `NoPendingAdmin` (20).
+13. **Oracle rotation is admin-gated and revokes the old oracle immediately** —
+   `set_oracle` requires admin auth; afterward the old oracle's
+   `post_cycle_root` and `distribute_fixed` authorization fails while the new
+   oracle's succeeds, and existing cycle, balance, fixed-share and sweep state
+   is unchanged.
 
 ### Invariants mapped to code and tests
 

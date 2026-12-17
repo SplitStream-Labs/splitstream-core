@@ -71,6 +71,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   append-only `TooManyFixedShares` error 21 when exceeded. At the cap one
   `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
   memory in the SDK test estimator.
+- **Sweep request visibility.** New read-only view `get_sweep_request()`
+  returns the pending `SweepRequestData` (`to`, `amount`, `requested_at`,
+  `timelock_secs`) or `None`, and `SweepRequestData::ready_at()` derives the
+  earliest executable timestamp as `requested_at + timelock_secs` (never
+  stored). The view performs no storage write, emits no event and does not bump
+  TTLs; it never exposes a request that has been cancelled or executed.
+- **Oracle rotation.** New admin-gated `set_oracle(new_oracle)` replaces the
+  oracle key, emits `oracle_changed(old_oracle, new_oracle)` and bumps the
+  instance TTL. The old oracle immediately loses authorization for
+  `post_cycle_root` and `distribute_fixed`; the new oracle can post any
+  unposted cycle, and existing cycle, claim, balance, share, vesting and sweep
+  state is preserved.
+- **Two-step admin handover.** New admin-gated `transfer_admin(new_admin)`
+  records `PendingAdmin` in persistent storage (TTL-extended) and emits
+  `admin_transfer_started(admin, new_admin)`; new `accept_admin()` requires the
+  pending admin's authorization, swaps the admin, clears the pending entry and
+  emits `admin_transfer_accepted(previous_admin, new_admin)`. The old admin
+  keeps all powers until acceptance, a second `transfer_admin` overwrites the
+  pending admin, and `accept_admin` with nothing pending fails with the new
+  appended error `NoPendingAdmin` (26).
+- **Contract version view.** New read-only `get_version() -> u32` returns the
+  compile-time semantic version packed as `(major << 16) | (minor << 8) | patch`
+  (`0x0000_0100` for `0.1.0`), backed by the public `CONTRACT_VERSION_*`
+  constants that mirror `contracts/vault/Cargo.toml`. It performs no storage
+  write, emits no event and does not bump TTLs.
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle

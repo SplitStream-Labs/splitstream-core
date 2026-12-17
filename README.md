@@ -125,10 +125,10 @@ to `main`, plus a `python script tests` job
 `VestingReserved` live in **instance** storage; the instance TTL is bumped on
 *every* state-changing entry point, not just the admin-gated ones, because a
 lapsed instance is unreachable at all. `CycleData`, `CycleClaimed`,
-`CycleClaimedTotal`, `Balance`, `FixedShares`, `Vesting` and `SweepRequest`
-live in **persistent** storage; every write extends the entry TTL in the same
-call (`storage::bump_persistent`) — a missing `extend_ttl` is the classic
-Soroban bug where accounting silently expires.
+`CycleClaimedTotal`, `Balance`, `FixedShares`, `Vesting`, `SweepRequest` and
+`PendingAdmin` live in **persistent** storage; every write extends the entry TTL
+in the same call (`storage::bump_persistent`) — a missing `extend_ttl` is the
+classic Soroban bug where accounting silently expires.
 
 `CreditedTotal` and `VestingReserved` are the vault's **liability ledger**: they
 track everything it owes contributors (outstanding pull-payment balances plus
@@ -155,12 +155,17 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `execute_sweep()` | admin | Executes the sweep once the request's timelock has elapsed. |
 | `cancel_sweep()` | admin | Clears a pending sweep request (idempotent); emits `sweep_cancelled(to, amount)` only when one existed. |
 | `set_sweep_timelock(secs)` | admin | Updates the sweep timelock (24h floor, `MIN_SWEEP_TIMELOCK_SECS = 86_400`; below it returns `SweepTimelockTooShort`). Pending requests keep their original timelock. |
+| `set_oracle(new_oracle)` | admin | Rotates the oracle key; emits `oracle_changed` and immediately revokes the old oracle. |
+| `transfer_admin(new_admin)` | admin | Starts a two-step admin handover by recording the pending admin. |
+| `accept_admin()` | pending admin | Accepts a pending handover; swaps the admin, clears the pending entry, emits `admin_transfer_accepted`. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
+| `get_sweep_request()` | — | Pending sweep request (`to`, `amount`, `requested_at`, `timelock_secs`) or `None`. |
 | `get_sweep_timelock()` | — | Configured sweep timelock in seconds (72h default). |
 | `get_metadata()` | — | Compile-time contract identity: `name` (`"SplitStreamVault"`), `version` (semantic version, shared with `get_version()`), `author`. No storage, no TTL bump. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_liabilities()` | — | Both liabilities and their saturating `total` in one read-only call. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
+| `get_version()` | — | Contract version packed as `(major << 16) | (minor << 8) | patch`. |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
 documents every parameter, event, and error discriminant, including the

@@ -21,6 +21,14 @@ pub const SWEEP_TIMELOCK_SECS: u64 = 259_200;
 /// Minimum timelock `set_sweep_timelock` accepts, in seconds (24 hours).
 pub const MIN_SWEEP_TIMELOCK_SECS: u64 = 86_400;
 
+impl SweepRequestData {
+    /// Earliest ledger timestamp (seconds) at which `execute_sweep` can run:
+    /// `requested_at + timelock_secs`. Derived on read, never stored.
+    pub fn ready_at(&self) -> u64 {
+        self.requested_at.saturating_add(self.timelock_secs)
+    }
+}
+
 /// Register (or overwrite) a pending sweep request. Overwriting is allowed —
 /// admin-controlled — but the timelock restarts from the new request time.
 /// The configured timelock is captured into the request so a later change to
@@ -58,11 +66,7 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     let request = storage::get_sweep_request(env)?;
 
-    let elapsed = env
-        .ledger()
-        .timestamp()
-        .saturating_sub(request.requested_at);
-    if elapsed < request.timelock_secs {
+    if env.ledger().timestamp() < request.ready_at() {
         return Err(SplitStreamError::SweepNotReady);
     }
 

@@ -253,8 +253,10 @@ verify them with `--help` against your pinned `stellar-cli`.
 `initialize` requires the admin's authorization, so the source account must be
 the admin identity. Two separate addresses are expected: `--admin` (maintainer
 key, gates disputes, splits, vesting and sweeps) and `--oracle` (the CI relay
-key, gates root posting and automated distributions). Neither can be changed
-afterward, so get both right the first time. `initialize` is one-shot:
+key, gates root posting and automated distributions). The token cannot be
+changed after `initialize`, but the admin and oracle keys can: rotate the
+oracle with `set_oracle`, and hand over the admin with the two-step
+`transfer_admin` / `accept_admin` pair. `initialize` is one-shot:
 a second call fails with `AlreadyInitialized`.
 
 Each deployment holds one SEP-41 token, chosen at `initialize`; a second vault
@@ -361,3 +363,25 @@ Two stdlib scripts guard the unified documentation site; both run in
 Known false positives are allowlisted in `.docs-link-allowlist` as
 `<source-html-relative-to-site> <target>  # reason`; keep entries specific and
 always include a reason.
+
+## Contract version
+
+`get_version() -> u32` is a read-only view of the compiled contract version,
+encoded as one integer:
+
+```text
+(major << 16) | (minor << 8) | patch
+```
+
+The components come from the public constants `CONTRACT_VERSION_MAJOR`,
+`CONTRACT_VERSION_MINOR` and `CONTRACT_VERSION_PATCH` in
+`contracts/vault/src/lib.rs`, and must match `contracts/vault/Cargo.toml`.
+For version `0.1.0` the packed value is `0x0000_0100` (`256`). The test
+`test::version::get_version_matches_cargo_manifest` reads the manifest version
+at compile time and asserts both the constants and the packed formula agree.
+
+`get_version` performs no storage read or write, emits no event and does not
+bump TTLs, so it is safe to call as a liveness probe. Bump the constants and
+the Cargo manifest version in the same commit as any ABI or behaviour change;
+indexers and deploy scripts can compare `get_version()` before and after an
+upgrade.

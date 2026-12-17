@@ -227,6 +227,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. |
 | 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. |
 | 25 | `DuplicateRecipient` | `configure_fixed_shares` repeats a recipient address. | Remove the duplicate entry. |
+| 26 | `NoPendingAdmin` | `accept_admin` called with no pending admin transfer. | Have the current admin call `transfer_admin` first. |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -269,9 +270,9 @@ The short version, around `deadline = posted_at + 86_400`
 | Deploy tx | https://stellar.expert/explorer/testnet/tx/05486762036ebad10fb488e657fe4efaa625a5a1438b397e86ee09727a937592 |
 | `initialize` tx | https://stellar.expert/explorer/testnet/tx/fcf562b961ff3c6c240687eaf6d3546ae1c830d28abc60fa4d08f9af43262483 |
 
-This is the hardened revision. The ABI change is additive: the same 19
-functions plus three read-only views (22 total), with no signature or error
-renumbering. The earlier deployment at
+This is the hardened revision. The ABI change is additive: the 22 earlier
+functions plus seven additive entry points (29 total), with no signature or
+error renumbering. The earlier deployment at
 `CCC2LP2LOYZOLA2JW4C4K7JMR3TRJZIKHDSQYSFJ3R3MCDJLVBT3PZOC` is superseded.
 
 One SEP-41 token per deployment, fixed at `initialize`.
@@ -316,15 +317,19 @@ VestingReserved`.
 
 TTL additions:
 
-- Counts are per-entry: `CycleData`, `CycleClaimed`, `Balance`, `Vesting` and
-  `SweepRequest` each carry their own clock. `FixedShares` is bumped only when
-  `configure_fixed_shares` runs.
+- Counts are per-entry: `CycleData`, `CycleClaimed`, `Balance`, `Vesting`,
+  `SweepRequest` and `PendingAdmin` each carry their own clock. `FixedShares` is
+  bumped only when `configure_fixed_shares` runs.
 - Only writes bump. A read of a 31-day-old `CycleData` does not refresh it, and
   a cycle whose claims have not started within that window can lapse.
 - `SweepRequest` is persistent rather than temporary because temporary entries
   have a Mainnet maximum TTL of 17 280 ledgers (~1 day), shorter than the 72-hour
   sweep timelock. A request in temporary storage would expire before it could be
   executed.
+- `PendingAdmin` is persistent so a two-step admin handover survives a ledger
+  jump between `transfer_admin` and `accept_admin`: the entry is written with
+  `PERSISTENT_TTL_LEDGERS` (~31 days) and removed on accept (or when a new
+  `transfer_admin` overwrites it, which also extends the TTL again).
 
 ## Error troubleshooting
 
