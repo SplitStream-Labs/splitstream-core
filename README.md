@@ -155,6 +155,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `execute_sweep()` | admin | Executes the sweep once the request's timelock has elapsed. |
 | `cancel_sweep()` | admin | Clears a pending sweep request (idempotent); emits `sweep_cancelled(to, amount)` only when one existed. |
 | `set_sweep_timelock(secs)` | admin | Updates the sweep timelock (24h floor, `MIN_SWEEP_TIMELOCK_SECS = 86_400`; below it returns `SweepTimelockTooShort`). Pending requests keep their original timelock. |
+| `get_sweep_request()` | — | Pending sweep request (`to`, `amount`, `requested_at`) or `None`; `ready_at() = requested_at + 259_200`. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
 | `get_sweep_timelock()` | — | Configured sweep timelock in seconds (72h default). |
 | `get_metadata()` | — | Compile-time contract identity: `name` (`"SplitStreamVault"`), `version` (semantic version, shared with `get_version()`), `author`. No storage, no TTL bump. |

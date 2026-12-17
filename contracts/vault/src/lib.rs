@@ -486,6 +486,14 @@ impl SplitStreamVault {
         }
     }
 
+    /// Pending sweep request (`to`, `amount`, `requested_at`, `timelock_secs`), or `None` when
+    /// nothing is queued. The timelock end is derived as
+    /// `requested_at + timelock_secs` (see `SweepRequestData::ready_at`).
+    /// Read-only: no storage writes, no TTL bump and no event.
+    pub fn get_sweep_request(env: Env) -> Option<SweepRequestData> {
+        storage::get_sweep_request(&env).ok()
+    }
+
     /// Token balance the vault actually controls: credited balances plus
     /// vesting liability are excluded, so this is the most `execute_sweep`
     /// can move. Floored at zero, since an under-funded vault owes more than

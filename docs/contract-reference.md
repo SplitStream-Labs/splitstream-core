@@ -6,7 +6,7 @@ renumbered.
 
 ## Public functions
 
-27 public functions: 15 state-changing, 12 read-only views. Events are emitted
+28 public functions: 15 state-changing, 13 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -41,6 +41,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_fixed_shares` | none | — → `Vec<(Address, u32)>` | The configured split list; empty when never configured. | — |
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
+| `get_sweep_request` | none | — → `Option<SweepRequestData>` | Pending sweep request: recipient `to`, `amount`, and the stored `requested_at` timestamp. `None` when nothing is pending, after `cancel_sweep`, and after `execute_sweep`. The timelock end is derived as `requested_at + SWEEP_TIMELOCK_SECS` (259 200s) — available in Rust as `SweepRequestData::ready_at()`. Read-only: no storage write, no TTL bump, no event. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
 | `get_available_funds_breakdown` | none | — → `AvailableFundsBreakdown` | Struct with `on_hand`, `credited`, `reserved` and `available` (= max(0, on_hand - credited - reserved)); all arithmetic saturates. | — |
 | `has_sweep_pending` | none | — → `bool` | True while a sweep request is pending; false after execute/cancel or before initialize. | — |

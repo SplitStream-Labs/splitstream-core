@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   append-only `TooManyFixedShares` error 21 when exceeded. At the cap one
   `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
   memory in the SDK test estimator.
+- Read-only `get_sweep_request()` view returning the pending sweep's recipient,
+  amount and `requested_at` timestamp, or `None` when nothing is pending
+  (including after `cancel_sweep` and `execute_sweep`). The timelock end is
+  derived through `SweepRequestData::ready_at()` (`requested_at +
+  SWEEP_TIMELOCK_SECS`).
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle

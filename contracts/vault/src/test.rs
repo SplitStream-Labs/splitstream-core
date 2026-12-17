@@ -1543,6 +1543,98 @@ mod sweep_timelock_config {
     }
 }
 
+mod sweep_view {
+    use super::*;
+    use crate::storage::DataKey;
+    use crate::types::SweepRequestData;
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    #[test]
+    fn get_sweep_request_returns_none_when_nothing_pending() {
+        let t = setup();
+        assert_eq!(t.client().get_sweep_request(), None);
+    }
+
+    #[test]
+    fn get_sweep_request_returns_recipient_amount_timestamp_and_ready_at() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &2_500);
+
+        let request = t.client().get_sweep_request().unwrap();
+        assert_eq!(
+            request,
+            SweepRequestData {
+                to: t.oracle.clone(),
+                amount: 2_500,
+                requested_at: 1_000_000,
+                timelock_secs: SWEEP_TIMELOCK_SECS,
+            }
+        );
+        // ready_at is derived from the stored timestamp: requested_at + 72h.
+        assert_eq!(request.ready_at(), 1_000_000 + SWEEP_TIMELOCK_SECS);
+        assert_eq!(t.client().try_execute_sweep(), Err(Ok(SplitStreamError::SweepNotReady)));
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+    }
+
+    #[test]
+    fn get_sweep_request_is_none_after_cancel_and_after_execute() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        // Cleared by cancel_sweep.
+        t.client().request_sweep(&t.oracle, &100);
+        t.client().cancel_sweep();
+        assert_eq!(t.client().get_sweep_request(), None);
+
+        // Cleared by execute_sweep.
+        t.env.ledger().set_timestamp(1_000);
+        t.client().request_sweep(&t.admin, &200);
+        t.env.ledger().set_timestamp(1_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.client().get_sweep_request(), None);
+    }
+
+    #[test]
+    fn get_sweep_request_is_read_only_no_ttl_bump_no_event() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.client().request_sweep(&t.oracle, &100);
+
+        let instance_ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        let sweep_ttl = || {
+            t.env.as_contract(&t.contract_id, || {
+                t.env
+                    .storage()
+                    .persistent()
+                    .get_ttl(&DataKey::SweepRequest)
+            })
+        };
+        let (instance_before, sweep_before) = (instance_ttl(), sweep_ttl());
+
+        assert!(t.client().get_sweep_request().is_some());
+
+        assert_eq!(instance_ttl(), instance_before);
+        assert_eq!(sweep_ttl(), sweep_before);
+        assert_eq!(
+            t.env
+                .events()
+                .all()
+                .filter_by_contract(&t.contract_id)
+                .events()
+                .len(),
+            0
+        );
+    }
+}
+
 mod cycle_root_and_ttl {
     use super::*;
     use crate::storage::INSTANCE_TTL_LEDGERS;

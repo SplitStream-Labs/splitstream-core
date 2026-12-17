@@ -310,6 +310,7 @@ get_sweep_timelock()                       // read-only — configured value
 | `execute_sweep` above free funds | `InsufficientFreeFunds` (18). Free funds are the token balance minus `get_total_credited()` and `get_vesting_reserved()` — see `get_available_funds()`. |
 | `execute_sweep` with no request | `NoSweepPending` (11). |
 | `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled(to, amount)` (the discarded recipient and amount) only if a request existed, after the request is cleared. |
+| `get_sweep_request` | Read-only view of the pending request: `to`, `amount`, `requested_at`, or `None` when nothing is queued (also after cancel or execute). `ready_at() = requested_at + SWEEP_TIMELOCK_SECS`. |
 
 The timelock is measured in ledger timestamp seconds, not sequence numbers.
 The admin can configure it with `set_sweep_timelock` (minimum 24 hours,
