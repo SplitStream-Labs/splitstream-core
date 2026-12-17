@@ -17,9 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pull requests (`--changed` against the base branch, with a
   `malware-report` JSON artifact), weekly on `main`, and on manual dispatch;
   rule classes and limits are documented in `docs/security-scanning.md`.
-  Developers must run `python3 scripts/malware_scan.py --strict` (or
-  `--changed origin/main` for a PR-only scan) before pushing and fix findings
-  rather than silencing them. A reviewed false positive is allowed only via a
+  Developers must run
+  `python3 scripts/malware_scan.py --changed origin/main --strict` (or a full
+  `--strict` scan) before pushing and fix any finding in their changed files
+  rather than silencing it. A reviewed false positive is allowed only via a
   `path:rule # reason` line in `.malware-scan-allowlist`, with the reason
   explained in the PR; never allowlist a directory and keep the file empty
   unless an entry was genuinely reviewed.

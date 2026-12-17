@@ -89,15 +89,19 @@ python3 scripts/assemble_docs.py \
 ```
 
 `--out` is deleted and recreated on each run; every flag is required. Expected
-output (file counts depend on the sibling checkouts):
+output (the per-repo counts depend on the sibling checkouts; `SUMMARY.md` is
+skipped):
 
 ```
 Assembled docs into /path/to/.docs-build/docs
-  core     13 file(s)
-  actions  7 file(s)
+  core     14 file(s)
+  actions  6 file(s)
   sdk-cli  7 file(s)
   hub      2 file(s)
 ```
+
+(Measured with the sibling repos at `main` on 2026-12-17; `actions`/`sdk-cli`
+counts follow whatever the sibling repos contain.)
 
 A missing source directory fails with
 `error: docs directory not found: <path>`. Runs in CI: yes —
@@ -188,8 +192,10 @@ Expected output: a JSON object on stdout (progress lines such as
 }
 ```
 
-Missing required env vars abort before any network call with
-`ADMIN_IDENTITY: parameter null or not set` (and likewise for the others).
+Missing required env vars abort before any network call with bash's `set -u`
+message, for example
+`scripts/testnet_snapshot.sh: line 14: ADMIN_IDENTITY: set ADMIN_IDENTITY (Testnet identity)`
+(`ORACLE_IDENTITY` is checked at line 15 and `VAULT_ID` at line 23).
 Only `initialize` is guarded against re-runs; the rehearsal calls are not
 idempotent, so point it at a fresh vault (or one without cycle 1 posted).
 Runs in CI: no — it is a manual tool; `.github/workflows/smoke-test.yml`

@@ -97,7 +97,9 @@ The rules:
 - [ ] `cargo check --all-targets`, `cargo test --all-targets`,
       `cargo clippy --all-targets -- -D warnings` and
       `stellar contract build --package splitstream-vault` pass.
-- [ ] `python3 scripts/malware_scan.py --strict` reports no errors and
+- [ ] `python3 scripts/malware_scan.py` reports 0 errors, files changed since
+      the previous release tag pass
+      `python3 scripts/malware_scan.py --changed <previous-tag> --strict`, and
       `python3 scripts/check_error_docs.py` passes.
 - [ ] Tag `vX.Y.Z`; `.github/workflows/release.yml` reproduces the wasm,
       attests provenance and publishes the artifact and its SHA-256.

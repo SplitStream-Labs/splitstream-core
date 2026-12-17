@@ -56,10 +56,10 @@ names who signs it:
 5. **Repoint the CI relay secret** to the new oracle key — CI secret
    administrator. The old secret is disabled in the same change.
 6. **Verify** — oracle signs the first `post_cycle_root` on the new vault and the
-   relay confirms the `cycle_posted` event. Read the new addresses with the
-   read-only views (`get_cycle_info`, `get_available_funds`); there is no view
+   relay confirms the `cycle_posted` event. Check the new vault answers the
+   read-only views (`get_available_funds`, `get_fixed_shares`); there is no view
    that returns the stored admin/oracle/token, so confirm the `initialized`
-   event from the deployment.
+   event emitted by `initialize` (it carries `admin`, `oracle` and `token`).
 7. **Retire the old vault** — delete the old oracle secret. The old vault still
    has the old oracle address hard-wired (there is no on-chain revoke) but the
    old oracle cannot sweep or withdraw. Settle outstanding claims, then the
@@ -89,7 +89,8 @@ stellar contract invoke --id <NEW_VAULT_ID> --source-account <new-oracle> --netw
 ```
 
 Rehearse steps 1–6 on Testnet with `scripts/testnet_snapshot.sh` (required
-env: `ADMIN_IDENTITY`, `ORACLE_IDENTITY`; see the
+env: `ADMIN_IDENTITY`, `ORACLE_IDENTITY`, and either `VAULT_ID` or
+`DEPLOY_WASM=1`; see the
 [developer guide](developer-guide.md#repository-scripts)).
 
 ### If the oracle key leaks
