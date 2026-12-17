@@ -150,3 +150,25 @@ state-changing call returns `NotInitialized` (code 1).
 - Bookkeeping is per-entry with a persistent TTL of `535_680` ledgers (~31 days
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
+
+## CI caching
+
+CI caches `~/.cargo/registry`, `~/.cargo/git` and `target`, keyed on
+`Cargo.lock`, `rust-toolchain.toml` and `contracts/vault/Cargo.toml`, and caches
+the pinned stellar-cli tarball by version. No secrets are stored in the cache.
+Cold and warm runs use the same steps.
+
+## Docs build on pull requests
+
+The docs workflow builds with `mkdocs build --strict` on pull requests (read-only
+permissions, no secrets) and deploys only from `main`/manual schedule runs. It
+uses the same Python 3.12 and `requirements-docs.txt` as the deploy job, with
+pip caching.
+
+## Fuzzing
+
+`fuzz/` holds cargo-fuzz targets for `verify_proof` and the claim path. The crate
+is excluded from the workspace and wasm build. Invalid proofs are normal results;
+only crashes and hangs fail. Seed corpora live in `fuzz/corpus/`. Run nightly CI
+with `cargo fuzz run verify_proof -- -max_total_time=60` from `fuzz/`. The
+workflow runs nightly on a schedule, not on pull requests.

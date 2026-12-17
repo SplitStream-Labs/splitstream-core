@@ -31,7 +31,7 @@ extern crate std;
 mod claims;
 mod errors;
 mod fixed_split;
-mod merkle;
+pub mod merkle;
 mod storage;
 mod sweep;
 mod types;

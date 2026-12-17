@@ -18,14 +18,22 @@ on:
       - scripts/assemble_docs.py
       - assets/**
       - .github/workflows/docs.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - docs/**
+      - docs-hub/**
+      - mkdocs.yml
+      - requirements-docs.txt
+      - scripts/assemble_docs.py
+      - assets/**
+      - .github/workflows/docs.yml
   workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Never run two Pages deployments at once; let an in-flight run finish.
 concurrency:
@@ -36,6 +44,8 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout splitstream-core
         uses: actions/checkout@v7
@@ -84,9 +94,12 @@ jobs:
           enablement: true
 
       - name: Build site
-        # Not --strict: the sibling repositories are pulled from their current
-        # main at build time, so a new page there must not fail the deployment.
-        run: mkdocs build
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            mkdocs build --strict
+          else
+            mkdocs build
+          fi
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
@@ -96,7 +109,11 @@ jobs:
   deploy:
     name: deploy
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
