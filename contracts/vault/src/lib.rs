@@ -250,7 +250,8 @@ impl SplitStreamVault {
         vesting::claim_vested(&env, &contributor)
     }
 
-    /// Register (or overwrite) a sweep request, starting the 72h timelock.
+    /// Register (or overwrite) a sweep request, starting the timelock (72h by
+    /// default, configurable via `set_sweep_timelock`).
     pub fn request_sweep(env: Env, to: Address, amount: i128) -> Result<(), SplitStreamError> {
         sweep::request_sweep(&env, &to, amount)
     }
@@ -263,6 +264,14 @@ impl SplitStreamVault {
     /// Cancel any pending sweep request (idempotent).
     pub fn cancel_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::cancel_sweep(&env)
+    }
+
+    /// Update the sweep timelock (admin-gated). `secs` must be at least
+    /// `MIN_SWEEP_TIMELOCK_SECS` (24 hours) or the call fails with
+    /// `SweepTimelockTooShort`. The default stays 72 hours until first set,
+    /// and lowering it never shortens an already-pending request's wait.
+    pub fn set_sweep_timelock(env: Env, secs: u64) -> Result<(), SplitStreamError> {
+        sweep::set_sweep_timelock(&env, secs)
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────
@@ -351,6 +360,11 @@ impl SplitStreamVault {
             version: String::from_str(&env, types::CONTRACT_VERSION),
             author: String::from_str(&env, types::CONTRACT_AUTHOR),
         }
+    }
+
+    /// Configured sweep timelock in seconds (defaults to 72 hours).
+    pub fn get_sweep_timelock(env: Env) -> u64 {
+        storage::get_sweep_timelock(&env)
     }
 
     /// Token balance the vault actually controls: credited balances plus

@@ -709,6 +709,132 @@ mod fixed_vesting_sweep {
         );
     }
 }
+mod sweep_timelock_config {
+    use super::*;
+    use crate::sweep::MIN_SWEEP_TIMELOCK_SECS;
+    use crate::types::EVENT_SWEEP_TIMELOCK_CHANGED;
+
+    #[test]
+    fn default_timelock_is_72h_and_floor_is_24h() {
+        let t = setup();
+        assert_eq!(t.client().get_sweep_timelock(), SWEEP_TIMELOCK_SECS);
+        assert_eq!(SWEEP_TIMELOCK_SECS, 259_200);
+        assert_eq!(MIN_SWEEP_TIMELOCK_SECS, 86_400);
+
+        // One second under the 24h floor is rejected and leaves the value alone.
+        assert_eq!(
+            t.client()
+                .try_set_sweep_timelock(&(MIN_SWEEP_TIMELOCK_SECS - 1)),
+            Err(Ok(SplitStreamError::SweepTimelockTooShort))
+        );
+        assert_eq!(
+            t.client().try_set_sweep_timelock(&0),
+            Err(Ok(SplitStreamError::SweepTimelockTooShort))
+        );
+        assert_eq!(t.client().get_sweep_timelock(), SWEEP_TIMELOCK_SECS);
+
+        // Exactly 24h is accepted.
+        t.client().set_sweep_timelock(&MIN_SWEEP_TIMELOCK_SECS);
+        assert_eq!(t.client().get_sweep_timelock(), MIN_SWEEP_TIMELOCK_SECS);
+    }
+
+    #[test]
+    fn set_sweep_timelock_emits_old_and_new() {
+        let t = setup();
+        let new = 172_800_u64;
+        t.client().set_sweep_timelock(&new);
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_SWEEP_TIMELOCK_CHANGED),
+                        SWEEP_TIMELOCK_SECS,
+                        new,
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn configured_longer_timelock_is_used_by_execute_sweep() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let longer = 172_800_u64; // 48h
+        t.client().set_sweep_timelock(&longer);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &1_500);
+
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + longer - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        t.env.ledger().set_timestamp(1_000_000 + longer);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 1_500);
+    }
+
+    #[test]
+    fn lowering_timelock_does_not_shorten_pending_request() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.env.ledger().set_timestamp(1_000_000);
+        // Pending under the default 72h timelock.
+        t.client().request_sweep(&t.oracle, &2_000);
+
+        // Lower the timelock to the 24h floor while the request is pending.
+        t.client().set_sweep_timelock(&MIN_SWEEP_TIMELOCK_SECS);
+
+        // 24h after the request it is still locked: the pending request keeps
+        // its original 72h unlock time.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + MIN_SWEEP_TIMELOCK_SECS);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Still executes at the original 72h mark.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_000);
+
+        // A NEW request after the change uses the configured 24h timelock.
+        t.env.ledger().set_timestamp(2_000_000);
+        t.client().request_sweep(&t.oracle, &1_000);
+        t.env
+            .ledger()
+            .set_timestamp(2_000_000 + MIN_SWEEP_TIMELOCK_SECS - 1);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+        t.env
+            .ledger()
+            .set_timestamp(2_000_000 + MIN_SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 3_000);
+    }
+}
 mod solvency {
     use super::*;
 
@@ -951,6 +1077,22 @@ mod auth {
         // execute_sweep with oracle auth fails.
         mock_one(&env, &contract_id, &oracle, "execute_sweep", vec![&env]);
         assert!(client.try_execute_sweep().is_err());
+
+        // set_sweep_timelock with oracle auth fails.
+        let args: Vec<Val> = (86_400_u64,).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &oracle,
+            "set_sweep_timelock",
+            args.clone(),
+        );
+        assert!(client.try_set_sweep_timelock(&86_400).is_err());
+
+        // Admin's auth authorizes it.
+        mock_one(&env, &contract_id, &admin, "set_sweep_timelock", args);
+        client.set_sweep_timelock(&86_400);
+        assert_eq!(client.get_sweep_timelock(), 86_400);
     }
 
     #[test]
@@ -1051,6 +1193,9 @@ mod cycle_root_and_ttl {
         client.request_sweep(&t.admin, &10);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.cancel_sweep();
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        client.set_sweep_timelock(&crate::sweep::MIN_SWEEP_TIMELOCK_SECS);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
         let contributor = Address::generate(&t.env);
