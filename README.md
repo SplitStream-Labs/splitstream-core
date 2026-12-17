@@ -119,7 +119,8 @@ to `main`. A second workflow (`.github/workflows/malware-scan.yml`) runs
 
 ## Storage design
 
-`Admin`, `Oracle`, `Token`, `CreditedTotal` and `VestingReserved` live in
+`Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved` and
+`DepositsPaused` live in
 **instance** storage; the instance TTL is bumped on *every* state-changing
 entry point, not just the admin-gated ones, because a lapsed instance is
 unreachable at all. `CycleData`, `CycleClaimed`, `CycleClaimedTotal`,
@@ -152,9 +153,11 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `request_sweep(to, amount)` | admin | Registers a sweep request, starting the 72h timelock. |
 | `execute_sweep()` | admin | Executes the sweep once the timelock has elapsed. |
 | `cancel_sweep()` | admin | Clears a pending sweep request (idempotent). |
+| `set_deposits_paused(paused)` | admin | Incident switch: pauses/unpauses new deposits; claims, withdrawals, vesting and sweeps keep working. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
+| `get_next_sweep_at()` | — | Earliest timestamp the pending sweep can execute; `None` when nothing is pending. |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
 documents every parameter, event, and error discriminant.

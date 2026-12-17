@@ -6,26 +6,27 @@ renumbered.
 
 ## Public functions
 
-23 public functions: 14 state-changing, 9 read-only views. Events are emitted
+26 public functions: 15 state-changing, 11 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
 | Function | Auth | Parameters | Behavior | Event |
 |---|---|---|---|---|
 | `initialize` | admin | `admin: Address, oracle: Address, token: Address` | One-time setup. Stores admin, oracle and the SEP-41 token in instance storage; bumps instance TTL. | `initialized(admin, oracle, token)` |
-| `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
+| `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects a paused vault with `DepositsPaused` (20) and `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
 | `post_cycle_root` | oracle | `cycle_id: u64, root: BytesN<32>, total_amount: i128` | Posts a cycle's manifest root. One post per cycle; rejects a repeat with `CycleAlreadyPosted`. Starts the challenge window at the current ledger timestamp. | `cycle_posted(cycle_id, root, total_amount)` |
 | `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
 | `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Rejects claims before the window closes, double claims, bad proofs, and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
 | `withdraw` | contributor | `contributor: Address` | Pays out the full claimable balance. Zeroes the stored balance and drops the `CreditedTotal` liability before the token transfer (checks-effects-interactions). Rejects an empty balance with `InsufficientBalance`. Bumps instance TTL. | `withdrawn(contributor, balance)` |
-| `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal`. Bumps instance TTL. | `fixed_shares_configured(shares)`; data payload is the share list, topic is the bare symbol |
+| `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal` and emits nothing. The stored share format is unchanged. Bumps instance TTL. | `fixed_shares_configured(count, total_bps)`; both values are computed from the validated list |
 | `distribute_fixed` | oracle | `amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
 | `admin_distribute_fixed` | admin | `amount: i128` | Same body, event and errors as `distribute_fixed`; only the authorization differs. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
-| `create_vesting` | admin | `contributor: Address, total: i128, duration_ledgers: u32` | Creates or re-creates a linear schedule, preserving any already-claimed amount. Rejects `total <= 0`, `duration_ledgers == 0`, or a `total` below the already-claimed amount with `InvalidAmount`. Adjusts `VestingReserved` by the change in outstanding liability. Bumps instance TTL. | `vesting_created(contributor, total, duration_ledgers)` |
+| `create_vesting` | admin | `contributor: Address, total: i128, duration_ledgers: u32` | Creates or re-creates a linear schedule, preserving any already-claimed amount. Rejects `total <= 0`, `duration_ledgers == 0`, or a `total` below the already-claimed amount with `InvalidAmount`. Adjusts `VestingReserved` by the change in outstanding liability. Bumps instance TTL. | `vesting_created(contributor, total, duration_ledgers, previous_claimed)`; `previous_claimed` is `0` on first creation and the preserved `claimed` amount on re-creation |
 | `claim_vested` | contributor | `contributor: Address` → `i128` | Transfers the newly vested amount directly, decreasing `VestingReserved` by the same amount. The formula is `vested = total * min(sequence - start_ledger, duration_ledgers) / duration_ledgers` with truncation toward zero; it pays directly, not into the pull-payment balance. Returns the amount claimed; `0` means nothing new has vested and is not an error. Bumps instance TTL. | `vested_claimed(contributor, claimable)`; none when the amount is 0 |
 | `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the 72h timelock. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
 | `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady`, and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
 | `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. Bumps instance TTL. | `sweep_cancelled()`; only when a request existed |
+| `set_deposits_paused` | admin | `paused: bool` | Pauses or resumes new deposits (incident switch). Stores the flag in instance storage and bumps instance TTL. While paused, `deposit` fails with `DepositsPaused` (20); claims, withdrawals, vesting and sweeps keep working. | `deposits_paused_changed(paused)` |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
 | `get_cycle_info` | none | `cycle_id: u64` → `Option<CycleInfo>` | `root`, `total_amount`, `posted_at`, `claims_started`, `replaced`. | — |
 | `get_cycle_root` | none | `cycle_id: u64` → `Option<BytesN<32>>` | Stored Merkle root, or `None` when unposted. Matches `get_cycle_info().root` before and after replacement. | — |
@@ -36,6 +37,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
+| `get_next_sweep_at` | none | — → `Option<u64>` | Earliest ledger timestamp at which the pending sweep can execute (`requested_at + SWEEP_TIMELOCK_SECS`), or `None` when no request is pending (never requested, cancelled or executed). Read-only: no writes and no TTL bump. | — |
 
 ## Event schema for indexers
 
@@ -50,13 +52,14 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | `cycle_root_replaced` | `cycle_id, new_root, new_total_amount` | none | `challenge_and_replace_root` |
 | `claim_credited` | `contributor, cycle_id, amount` | none | `credit_claim` |
 | `withdrawn` | `contributor, balance` | none | `withdraw` |
-| `fixed_shares_configured` | none | `shares` (share list) | `configure_fixed_shares` |
+| `fixed_shares_configured` | `count, total_bps` | none | `configure_fixed_shares` (nothing emitted when rejected) |
 | `fixed_distributed` | `address, share` | none | `distribute_fixed`, `admin_distribute_fixed` |
-| `vesting_created` | `contributor, total, duration_ledgers` | none | `create_vesting` |
+| `vesting_created` | `contributor, total, duration_ledgers, previous_claimed` | none | `create_vesting` |
 | `vested_claimed` | `contributor, claimable` | none | `claim_vested` (only when amount > 0) |
 | `sweep_requested` | `to, amount` | none | `request_sweep` |
 | `sweep_executed` | `to, amount` | none | `execute_sweep` |
 | `sweep_cancelled` | none | none | `cancel_sweep` (only when a request existed) |
+| `deposits_paused_changed` | `paused` | none | `set_deposits_paused` |
 
 Example: decode `claim_credited` with the SDK by matching the topic tuple and
 reading the topic fields:
@@ -80,8 +83,12 @@ Notes:
   `deposit`, `post_cycle_root`, `challenge_and_replace_root`, `credit_claim`,
   `withdraw`, `configure_fixed_shares`, `distribute_fixed`,
   `admin_distribute_fixed`, `create_vesting`, `claim_vested`, `request_sweep`,
-  `execute_sweep`, `cancel_sweep`. A lapsed instance makes every entry point
-  unreachable, including reads, so no hot path may skip the bump.
+  `execute_sweep`, `cancel_sweep`, `set_deposits_paused`. A lapsed instance
+  makes every entry point unreachable, including reads, so no hot path may skip
+  the bump.
+- `get_next_sweep_at` is the client countdown source for a pending sweep: it
+  already includes `SWEEP_TIMELOCK_SECS`, so clients do not need to duplicate
+  the timelock constant or derive it from `requested_at`.
 - `get_available_funds` reads the token contract and needs `Token` to be set;
   before `initialize` it returns `0`.
 - `get_total_credited` and `get_vesting_reserved` are the liability ledger the
@@ -96,7 +103,8 @@ site uses the constant. Topic strings are frozen ABI:
 `EVENT_CYCLE_ROOT_REPLACED`, `EVENT_CLAIM_CREDITED`, `EVENT_WITHDRAWN`,
 `EVENT_FIXED_SHARES_CONFIGURED`, `EVENT_FIXED_DISTRIBUTED`,
 `EVENT_VESTING_CREATED`, `EVENT_VESTED_CLAIMED`, `EVENT_SWEEP_REQUESTED`,
-`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`.
+`EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`,
+`EVENT_DEPOSITS_PAUSED_CHANGED`.
 
 Example client check: `get_claim_context(1, contributor)` returns `root`,
 `claims_open`, `claimed` and `balance` in one simulation. Before this view a
@@ -105,7 +113,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 
 ## Errors
 
-`SplitStreamError` has 19 variants. Variants 1–19 are the complete enum.
+`SplitStreamError` has 20 variants. Variants 1–20 are the complete enum.
 
 | Code | Variant | Meaning |
 |---|---|---|
@@ -128,6 +136,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 17 | `NoVestingSchedule` | The contributor has no vesting schedule to claim against. |
 | 18 | `InsufficientFreeFunds` | The sweep would take funds reserved for credited balances or vesting. |
 | 19 | `CycleTotalExceeded` | Claims for this cycle would exceed the posted `total_amount`. |
+| 20 | `DepositsPaused` | New deposits are paused by the admin incident switch. |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -171,11 +180,12 @@ pub enum DataKey {
     FixedShares,                  // persistent
     Vesting(Address),             // persistent
     SweepRequest,                 // persistent
+    DepositsPaused,               // instance
 }
 ```
 
-**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`.
-Small, always needed, and read by nearly every call. Bumped to
+**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`,
+`DepositsPaused`. Small, always needed, and read by nearly every call. Bumped to
 `INSTANCE_TTL_LEDGERS = 6_311_520` (~1 year at 5s ledgers) via
 `storage::bump_instance`, from every state-changing function.
 
@@ -203,7 +213,7 @@ TTL additions:
 
 ## Error troubleshooting
 
-`SplitStreamError` discriminants 1-19 are frozen ABI.
+`SplitStreamError` discriminants 1-20 are frozen ABI.
 
 | Code | Variant | Cause | Action | Owner |
 |---|---|---|---|---|
@@ -216,7 +226,7 @@ TTL additions:
 | 7 | `InvalidProof` | Proof does not match the stored root or leaf encoding. | Rebuild the proof from the current manifest. | Client |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. | Claim first or check `get_balance`. | Client |
 | 9 | `InvalidShareTotal` | Fixed shares do not sum to 10,000 bps. | Fix the share list. | Maintainer |
-| 10 | `SweepNotReady` | 72h sweep timelock has not elapsed. | Wait until `requested_at + 259_200`. | Maintainer |
+| 10 | `SweepNotReady` | Sweep timelock has not elapsed. | Wait until `get_next_sweep_at()` returns a timestamp at or before the current ledger timestamp. | Maintainer |
 | 11 | `NoSweepPending` | No sweep request exists. | Call `request_sweep` first. | Maintainer |
 | 12 | `InvalidAmount` | Amount is zero, negative or otherwise invalid. | Send a positive integer amount. | Client |
 | 13 | `ClaimsNotYetOpen` | 24h challenge window has not elapsed. | Wait until `posted_at + 86_400`. | Client |
@@ -226,6 +236,7 @@ TTL additions:
 | 17 | `NoVestingSchedule` | Contributor has no vesting schedule. | Admin must call `create_vesting`. | Maintainer |
 | 18 | `InsufficientFreeFunds` | Sweep exceeds `balance - credited - reserved`. | Lower the sweep or settle liabilities first. | Maintainer |
 | 19 | `CycleTotalExceeded` | Claims exceed the cycle's `total_amount`. | Challenge the root inside the window or post a new cycle. | Maintainer |
+| 20 | `DepositsPaused` | New deposits are paused. | Wait for the admin to call `set_deposits_paused(false)` or check the pause status with the admin. | Client |
 
 The script `scripts/check_error_docs.py` checks this table covers every variant
 and discriminant in `contracts/vault/src/errors.rs`.
@@ -239,6 +250,7 @@ and discriminant in `contracts/vault/src/errors.rs`.
 | `Token` | instance | `initialize` | `INSTANCE_TTL_LEDGERS` |
 | `CreditedTotal` | instance | balance writes in `storage.rs` | `INSTANCE_TTL_LEDGERS` |
 | `VestingReserved` | instance | `create_vesting`, `claim_vested` | `INSTANCE_TTL_LEDGERS` |
+| `DepositsPaused` | instance | `set_deposits_paused` | `INSTANCE_TTL_LEDGERS` |
 | `CycleData(u64)` | persistent | `post_cycle_root`, `challenge_and_replace_root`, `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleClaimed(u64, Address)` | persistent | `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleClaimedTotal(u64)` | persistent | `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
