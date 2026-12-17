@@ -1,0 +1,58 @@
+name: Release wasm
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-attest:
+    name: Build, reproduce and attest wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32v1-none
+      - name: Install stellar-cli
+        run: |
+          curl -sL -o /tmp/stellar-cli.tar.gz "https://github.com/stellar/stellar-cli/releases/download/v28.1.0/stellar-cli-28.1.0-x86_64-unknown-linux-gnu.tar.gz"
+          tar xzf /tmp/stellar-cli.tar.gz -C /tmp
+          mkdir -p "$HOME/.local/bin"
+          cp /tmp/stellar "$HOME/.local/bin/stellar"
+          chmod +x "$HOME/.local/bin/stellar"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Reproducible build (build twice and compare hashes)
+        run: |
+          set -euo pipefail
+          build() {
+            rm -rf "$1"
+            CARGO_TARGET_DIR="$1" stellar contract build --package splitstream-vault
+            sha256sum "$1/wasm32v1-none/release/splitstream_vault.wasm"
+          }
+          build /tmp/build1 | tee /tmp/hash1.txt
+          build /tmp/build2 | tee /tmp/hash2.txt
+          H1=$(cut -d' ' -f1 /tmp/hash1.txt)
+          H2=$(cut -d' ' -f1 /tmp/hash2.txt)
+          if [ "$H1" != "$H2" ]; then
+            echo "reproducible build failed: splitstream_vault.wasm differs: $H1 vs $H2"
+            exit 1
+          fi
+          mkdir -p dist
+          cp /tmp/build1/wasm32v1-none/release/splitstream_vault.wasm dist/splitstream_vault.wasm
+          echo "$H1" > dist/splitstream_vault.wasm.sha256
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/splitstream_vault.wasm
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes "wasm hash: $(cat dist/splitstream_vault.wasm.sha256), commit: ${GITHUB_SHA}, run: ${GITHUB_RUN_ID}" dist/splitstream_vault.wasm dist/splitstream_vault.wasm.sha256 || true
+          gh release upload "${GITHUB_REF_NAME}" dist/splitstream_vault.wasm dist/splitstream_vault.wasm.sha256 --clobber

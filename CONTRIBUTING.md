@@ -49,6 +49,14 @@ Proofs use the sorted-pair convention (each pair is hashed in ascending byte
 order), so left/right order never matters. Any change here breaks on-chain
 verification — treat it as a breaking protocol change.
 
+## Workflow action pinning
+
+Every GitHub Action in `.github/workflows/` must be pinned to a full 40-character
+commit SHA with a trailing comment naming the version, for example
+`uses: actions/checkout@3d3c42... # v7`. Dependabot's `github-actions` ecosystem
+keeps the SHAs current. `python3 scripts/malware_scan.py --strict` must report
+no workflow warnings.
+
 ## Git workflow
 
 - One commit per logical unit: one function, one type file, one test block.
@@ -56,6 +64,12 @@ verification — treat it as a breaking protocol change.
 - Conventional commits: `type(scope): description`, e.g.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
+
+## Malware scan allowlist
+
+The scanner reads `.malware-scan-allowlist`. Add an entry only for a reviewed
+finding, in the form `path:rule # reason`, and explain the exception in the PR.
+Do not allowlist directories or add an entry without a reason.
 
 ## Testing
 

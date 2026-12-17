@@ -6,7 +6,7 @@ renumbered.
 
 ## Public functions
 
-22 public functions: 14 state-changing, 8 read-only views. Events are emitted
+23 public functions: 14 state-changing, 9 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -28,6 +28,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. Bumps instance TTL. | `sweep_cancelled()`; only when a request existed |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
 | `get_cycle_info` | none | `cycle_id: u64` → `Option<CycleInfo>` | `root`, `total_amount`, `posted_at`, `claims_started`, `replaced`. | — |
+| `get_cycle_root` | none | `cycle_id: u64` → `Option<BytesN<32>>` | Stored Merkle root, or `None` when unposted. Matches `get_cycle_info().root` before and after replacement. | — |
 | `has_claimed` | none | `cycle_id: u64, contributor: Address` → `bool` | Whether this contributor has claimed for this cycle. | — |
 | `get_vesting` | none | `contributor: Address` → `Option<VestingData>` | `total`, `claimed`, `start_ledger`, `duration_ledgers`. | — |
 | `get_fixed_shares` | none | — → `Vec<(Address, u32)>` | The configured split list; empty when never configured. | — |

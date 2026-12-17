@@ -32,10 +32,14 @@ vulnerability scanner does not see:
 
 Run it locally with `python3 scripts/malware_scan.py`; `--strict` makes
 warnings fail too. If a finding is legitimate, add a `path:rule` line with a
-reason to `.malware-scan-allowlist` and say why in the PR. Main is re-scanned
+reason to [`.malware-scan-allowlist`](.malware-scan-allowlist) and say why in
+the PR. The file documents the `path:rule # reason` format and starts empty. Main is re-scanned
 weekly by schedule. This scan does not replace `cargo audit` for known
 RustSec advisories, and it is not a substitute for the private reporting
 process above.
+
+If the contract instance TTL lapses, recover it before any other call. See
+[recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
 
 ## Audit status
 
