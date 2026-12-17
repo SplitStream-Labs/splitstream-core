@@ -46,11 +46,7 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     let request = storage::get_sweep_request(env)?;
 
-    let elapsed = env
-        .ledger()
-        .timestamp()
-        .saturating_sub(request.requested_at);
-    if elapsed < SWEEP_TIMELOCK_SECS {
+    if env.ledger().timestamp() < request.ready_at() {
         return Err(SplitStreamError::SweepNotReady);
     }
 

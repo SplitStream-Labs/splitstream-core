@@ -26,6 +26,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the 72h timelock. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
 | `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady`, and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
 | `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. Bumps instance TTL. | `sweep_cancelled()`; only when a request existed |
+| `get_sweep_request` | none | — → `Option<SweepRequestData>` | Pending sweep request: `to`, `amount`, `requested_at`, or `None` when nothing is pending (including after `cancel_sweep` and `execute_sweep`). No writes, no TTL bump, no event. `ready_at()` derives `requested_at + SWEEP_TIMELOCK_SECS`. | — |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
 | `get_cycle_info` | none | `cycle_id: u64` → `Option<CycleInfo>` | `root`, `total_amount`, `posted_at`, `claims_started`, `replaced`. | — |
 | `get_cycle_root` | none | `cycle_id: u64` → `Option<BytesN<32>>` | Stored Merkle root, or `None` when unposted. Matches `get_cycle_info().root` before and after replacement. | — |
@@ -84,6 +85,12 @@ Notes:
   unreachable, including reads, so no hot path may skip the bump.
 - `get_available_funds` reads the token contract and needs `Token` to be set;
   before `initialize` it returns `0`.
+- `get_sweep_request` is the read-only view of the pending sweep. It returns
+  `None` when no request is stored and after `cancel_sweep` or `execute_sweep`
+  clears it. The earliest executable timestamp is derived, never stored:
+  `SweepRequestData::ready_at()` returns `requested_at + SWEEP_TIMELOCK_SECS`
+  (`259_200` seconds, 72 hours), saturating on overflow. The view performs no
+  storage writes, no TTL bump and emits no event.
 - `get_total_credited` and `get_vesting_reserved` are the liability ledger the
   sweep cap is derived from. They live in instance storage and are maintained
   transactionally with the balance writes they track.

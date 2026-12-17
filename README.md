@@ -152,6 +152,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `request_sweep(to, amount)` | admin | Registers a sweep request, starting the 72h timelock. |
 | `execute_sweep()` | admin | Executes the sweep once the timelock has elapsed. |
 | `cancel_sweep()` | admin | Clears a pending sweep request (idempotent). |
+| `get_sweep_request()` | — | Pending sweep request (`to`, `amount`, `requested_at`), or `None`; `ready_at()` derives `requested_at + SWEEP_TIMELOCK_SECS`. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |

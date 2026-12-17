@@ -263,6 +263,15 @@ impl SplitStreamVault {
         sweep::cancel_sweep(&env)
     }
 
+    /// Pending sweep request, if any: destination, amount and the stored
+    /// request timestamp. Returns `None` when nothing is pending, including
+    /// after `cancel_sweep` and `execute_sweep`. Read-only: no storage writes,
+    /// no TTL bump and no event. The earliest executable timestamp is derived
+    /// as `requested_at + SWEEP_TIMELOCK_SECS` via `SweepRequestData::ready_at`.
+    pub fn get_sweep_request(env: Env) -> Option<SweepRequestData> {
+        storage::get_sweep_request(&env).ok()
+    }
+
     // ── View functions (read-only, no auth) ────────────────────────────────
 
     /// Claimable pull-payment balance for a contributor.

@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Read-only `get_sweep_request() -> Option<SweepRequestData>` view returning the
+  pending sweep's recipient (`to`), `amount` and stored `requested_at`, or
+  `None` when nothing is pending (including after `cancel_sweep` and
+  `execute_sweep`). `SweepRequestData::ready_at()` derives the earliest
+  executable timestamp as `requested_at + SWEEP_TIMELOCK_SECS`. The view does
+  no storage write, no TTL bump and emits no event.
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle

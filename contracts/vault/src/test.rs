@@ -995,6 +995,80 @@ mod auth {
     }
 }
 
+mod sweep_request_view {
+    use super::*;
+
+    #[test]
+    fn get_sweep_request_returns_none_then_pending_then_none() {
+        let t = setup();
+        let client = t.client();
+        assert_eq!(client.get_sweep_request(), None);
+
+        t.env.ledger().set_timestamp(1_000_000);
+        client.request_sweep(&t.oracle, &2_500);
+
+        let pending = client.get_sweep_request().unwrap();
+        assert_eq!(pending.to, t.oracle);
+        assert_eq!(pending.amount, 2_500);
+        assert_eq!(pending.requested_at, 1_000_000);
+        assert_eq!(pending.ready_at(), 1_000_000 + SWEEP_TIMELOCK_SECS);
+
+        // Overwriting replaces the pending request and restarts the timelock;
+        // ready_at is derived from the new requested_at.
+        t.env.ledger().set_timestamp(1_000_010);
+        client.request_sweep(&t.admin, &1_000);
+        let pending = client.get_sweep_request().unwrap();
+        assert_eq!(pending.to, t.admin);
+        assert_eq!(pending.amount, 1_000);
+        assert_eq!(pending.requested_at, 1_000_010);
+        assert_eq!(pending.ready_at(), 1_000_010 + SWEEP_TIMELOCK_SECS);
+
+        // Cancel clears the pending request.
+        client.cancel_sweep();
+        assert_eq!(client.get_sweep_request(), None);
+    }
+
+    #[test]
+    fn get_sweep_request_is_none_after_execute() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let client = t.client();
+        t.env.ledger().set_timestamp(1_000_000);
+        client.request_sweep(&t.oracle, &2_500);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        client.execute_sweep();
+        assert_eq!(client.get_sweep_request(), None);
+    }
+
+    #[test]
+    fn get_sweep_request_is_read_only_and_emits_no_event() {
+        let t = setup();
+        let client = t.client();
+        t.env.ledger().set_timestamp(1_000_000);
+        client.request_sweep(&t.oracle, &2_500);
+
+        let pending = client.get_sweep_request();
+        assert!(pending.is_some());
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+        // Repeated reads are stable and leave the stored request untouched.
+        assert_eq!(client.get_sweep_request(), pending);
+
+        // The view works on an uninitialized contract: it only reads storage.
+        let env = Env::default();
+        let contract_id = env.register(SplitStreamVault, ());
+        let fresh = SplitStreamVaultClient::new(&env, &contract_id);
+        assert_eq!(fresh.get_sweep_request(), None);
+    }
+}
+
 mod cycle_root_and_ttl {
     use super::*;
     use crate::storage::INSTANCE_TTL_LEDGERS;

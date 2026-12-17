@@ -57,6 +57,16 @@ pub struct SweepRequestData {
     pub requested_at: u64,
 }
 
+impl SweepRequestData {
+    /// Ledger timestamp (seconds) at which this sweep becomes executable:
+    /// `requested_at + SWEEP_TIMELOCK_SECS` (saturating). Derived on demand —
+    /// never stored — so the timelock formula lives in exactly one place.
+    pub fn ready_at(&self) -> u64 {
+        self.requested_at
+            .saturating_add(crate::sweep::SWEEP_TIMELOCK_SECS)
+    }
+}
+
 /// Frozen event topic names (part of the cross-repo ABI). Every emit site and
 /// test uses these constants so a typo cannot silently change the topic.
 pub const EVENT_INITIALIZED: &str = "initialized";
