@@ -42,11 +42,13 @@ mod property_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Symbol, Vec,
+};
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{ClaimContext, ContractMetadata, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -264,6 +266,22 @@ impl SplitStreamVault {
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────
+
+    /// Contract version (SemVer), matching `Cargo.toml` and
+    /// `get_metadata().version`.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, CONTRACT_VERSION)
+    }
+
+    /// Explorer/wallet metadata: product name, version and maintainer link.
+    /// Pure compile-time constants — no storage read, no write, no event.
+    pub fn get_metadata(env: Env) -> ContractMetadata {
+        ContractMetadata {
+            name: String::from_str(&env, CONTRACT_NAME),
+            version: String::from_str(&env, CONTRACT_VERSION),
+            author: String::from_str(&env, CONTRACT_AUTHOR),
+        }
+    }
 
     /// Claimable pull-payment balance for a contributor.
     pub fn get_balance(env: Env, contributor: Address) -> i128 {

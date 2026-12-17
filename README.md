@@ -155,6 +155,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
+| `get_metadata()` / `get_version()` | — | Explorer metadata: name (`SplitStreamVault`), SemVer version and maintainer link (compile-time constants, no storage). |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
 documents every parameter, event, and error discriminant.

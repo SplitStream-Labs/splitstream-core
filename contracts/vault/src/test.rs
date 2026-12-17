@@ -10,7 +10,7 @@ use soroban_sdk::{
     testutils::{
         storage::Instance as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    token, vec, Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
+    token, vec, Address, BytesN, Env, IntoVal, String, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
@@ -1063,5 +1063,56 @@ mod cycle_root_and_ttl {
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+    }
+}
+
+mod metadata {
+    use super::*;
+    use crate::types::{CONTRACT_AUTHOR, CONTRACT_NAME, CONTRACT_VERSION};
+    use std::string::ToString;
+
+    #[test]
+    fn get_metadata_returns_constants_and_matches_get_version() {
+        let t = setup();
+        let meta = t.client().get_metadata();
+        assert_eq!(meta.name, String::from_str(&t.env, CONTRACT_NAME));
+        assert_eq!(meta.version, String::from_str(&t.env, CONTRACT_VERSION));
+        assert_eq!(meta.author, String::from_str(&t.env, CONTRACT_AUTHOR));
+        assert_eq!(meta.version, t.client().get_version());
+        assert_eq!(
+            t.client().get_version(),
+            String::from_str(&t.env, env!("CARGO_PKG_VERSION"))
+        );
+        assert!(meta.name.to_string().contains("SplitStreamVault"));
+        assert!(meta.author.to_string().contains("splitstream-core"));
+    }
+
+    #[test]
+    fn get_metadata_is_read_only() {
+        let t = setup();
+        let ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        let before = ttl();
+        let meta = t.client().get_metadata();
+        assert_eq!(meta.name, String::from_str(&t.env, CONTRACT_NAME));
+        // No events emitted and the instance TTL is untouched.
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+        assert_eq!(ttl(), before);
+
+        // No storage at all: the view answers on a never-initialized contract.
+        let bare_env = Env::default();
+        let bare_id = bare_env.register(SplitStreamVault, ());
+        let bare = SplitStreamVaultClient::new(&bare_env, &bare_id);
+        let bare_meta = bare.get_metadata();
+        assert_eq!(bare_meta.name, String::from_str(&bare_env, CONTRACT_NAME));
+        assert_eq!(bare_meta.version, bare.get_version());
     }
 }
