@@ -14,8 +14,8 @@
 
 8. **When can I replace a posted root?** Within 24 hours of `posted_at`, once, before any claim succeeds. See [disputing a cycle](for-maintainers.md#disputing-a-cycle).
 9. **Why does `challenge_and_replace_root` return `ClaimsAlreadyStarted` (16)?** A contributor already claimed; the root is final.
-10. **Why does `configure_fixed_shares` return `InvalidShareTotal` (9)?** The bps list must sum to exactly 10,000.
-11. **Why does `execute_sweep` return `SweepNotReady` (10)?** Fewer than 72 hours have elapsed since `requested_at`.
+10. **Why does `configure_fixed_shares` return `InvalidShareTotal` (9) or `TooManyFixedShares` (21)?** The bps list must sum to exactly 10,000, and it may hold at most `MAX_FIXED_SHARES = 32` recipients.
+11. **Why does `execute_sweep` return `SweepNotReady` (10)?** The sweep timelock has not elapsed since `requested_at`. It defaults to 72 hours (`SWEEP_TIMELOCK_SECS = 259_200`) and is configurable via `set_sweep_timelock`, with a 24-hour floor (`MIN_SWEEP_TIMELOCK_SECS = 86_400`). A lowered timelock never shortens an already-pending request.
 12. **Why does `execute_sweep` return `InsufficientFreeFunds` (18)?** The request exceeds `balance - CreditedTotal - VestingReserved`. See [sweep mechanism](for-maintainers.md#the-sweep-mechanism).
 13. **Can the admin retire or cancel a cycle?** Not in the current release; a corrected distribution is posted as a new cycle. See [if you miss the window](protocol-mechanics.md#the-challenge-window).
 14. **What is the release process?** Follow the [release checklist](for-maintainers.md#release-checklist).

@@ -27,6 +27,12 @@ Rules and gotchas:
 
 - The basis points must sum to **exactly** 10 000, or the call fails with
   `InvalidShareTotal` (9). 9 999 is as invalid as 5 001.
+- The list may hold at most `MAX_FIXED_SHARES = 32` recipients. A longer list
+  fails with `TooManyFixedShares` (21); the cap keeps the single-transaction
+  `distribute_fixed` loop inside the Soroban budget. At 32 recipients a
+  distribution of `1_000_000` measured 2,258,748 instructions / 328,947 memory
+  bytes in the native test host (34 write entries); see the
+  [contract reference](contract-reference.md#public-functions).
 - An empty list sums to 0 and is therefore also rejected. You cannot clear the
   split list once configured — you can only replace it with another list that
   sums to 10 000.
@@ -131,24 +137,27 @@ correction.
 
 ## The sweep mechanism
 
-The emergency exit for pooled funds, protected by a 72-hour timelock so a
-compromised admin key cannot drain the vault in one transaction.
+The emergency exit for pooled funds, protected by a timelock (72-hour default,
+24-hour floor) so a compromised admin key cannot drain the vault in one
+transaction.
 
 ```rust
-request_sweep(to: Address, amount: i128)   // admin auth — starts the 72h clock
-execute_sweep()                            // admin auth — after 72h
+request_sweep(to: Address, amount: i128)   // admin auth — starts the timelock clock
+execute_sweep()                            // admin auth — after the timelock
 cancel_sweep()                             // admin auth — any time
+set_sweep_timelock(secs: u64)              // admin auth — 24h floor, emits old/new
 ```
 
 | Step | Behavior |
 |---|---|
-| `request_sweep` | Registers `{ to, amount, requested_at }`. Rejects `amount <= 0` with `InvalidAmount`. Emits `sweep_requested`. |
+| `request_sweep` | Registers `{ to, amount, requested_at }`, capturing the unlock timestamp under the timelock in force. Rejects `amount <= 0` with `InvalidAmount`. Emits `sweep_requested`. |
 | `request_sweep` again | Overwrites the pending request and **restarts the timelock** from the new `requested_at`. |
-| `execute_sweep` | Requires `elapsed >= SWEEP_TIMELOCK_SECS = 259_200` (72h) and `amount <=` the vault's free funds. Transfers the amount, clears the request, emits `sweep_executed`. |
-| `execute_sweep` before 72h | `SweepNotReady` (10). |
+| `execute_sweep` | Requires the current timelock (default `SWEEP_TIMELOCK_SECS = 259_200` / 72h, floor `MIN_SWEEP_TIMELOCK_SECS = 86_400` / 24h) to have elapsed, never earlier than the unlock timestamp captured at request time, and `amount <=` the vault's free funds. Transfers the amount, clears the request and its unlock snapshot, emits `sweep_executed`. |
+| `execute_sweep` before the timelock | `SweepNotReady` (10). |
 | `execute_sweep` above free funds | `InsufficientFreeFunds` (18). Free funds are the token balance minus `get_total_credited()` and `get_vesting_reserved()` — see `get_available_funds()`. |
 | `execute_sweep` with no request | `NoSweepPending` (11). |
-| `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled` only if a request existed. |
+| `cancel_sweep` | Clears any pending request and its unlock snapshot, idempotent, emits `sweep_cancelled(to, amount)` only if a request existed — and only after the request is cleared. |
+| `set_sweep_timelock` | Admin-only. Stored timelock in seconds; rejects anything below 86 400 (24h) with `SweepTimelockTooShort` (20). Emits `sweep_timelock_changed(old, new)`. The default remains 72h until first set; lowering the timelock never shortens an already-pending request's remaining time. `get_sweep_timelock()` reads the current value. |
 
 The timelock is measured in ledger timestamp seconds, not sequence numbers.
 
@@ -162,9 +171,14 @@ Two things to know before sweeping:
   settle the liabilities first, then sweep what is left.
 - **Only the admin can cancel.** `cancel_sweep` requires the same key that
   calls `execute_sweep`, so the timelock is not a veto anyone else holds. What
-  it buys is 72 hours of visibility: contributors can `withdraw` credited
-  balances and `claim_vested` accrued amounts before the transfer lands.
+  it buys is up to the configured timelock (72 hours by default) of visibility:
+  contributors can `withdraw` credited balances and `claim_vested` accrued
+  amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+- **Lowering the timelock is never retroactive.** `request_sweep` snapshots the
+  unlock timestamp, and `execute_sweep` waits for the later of that snapshot
+  and the current timelock, so a pending request's remaining time is never
+  shortened. Raising the timelock extends the wait for pending requests.
 
 ## Recovering from a lapsed instance TTL
 
@@ -192,6 +206,6 @@ Persistent entries (`CycleData`, `CycleClaimed`, `Balance`, `FixedShares`,
 independently. If a persistent entry lapses, its accounting data is lost; no
 entry in this contract archives expired data. Monitor TTL headroom for the
 instance and for active cycles, especially before the 24-hour challenge window
-or a 72-hour sweep timelock. Run this Testnet exercise on a rehearsal vault
+or a default 72-hour sweep timelock. Run this Testnet exercise on a rehearsal vault
 before relying on it: let a test entry lapse, restore it, and confirm
 `get_cycle_info` and `get_balance` return the expected values.
