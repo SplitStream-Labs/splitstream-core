@@ -309,13 +309,14 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
     bump_persistent(env, &DataKey::SweepRequest);
 }
 
-/// Clear any pending sweep request; returns true if one existed.
-pub fn clear_sweep_request(env: &Env) -> bool {
+/// Clear any pending sweep request; returns the removed request, or `None`
+/// when nothing was pending. Callers emit events from the returned value so
+/// the event always describes the request that was actually cleared.
+pub fn clear_sweep_request(env: &Env) -> Option<SweepRequestData> {
     let key = DataKey::SweepRequest;
-    if env.storage().persistent().has(&key) {
+    let existing: Option<SweepRequestData> = env.storage().persistent().get(&key);
+    if existing.is_some() {
         env.storage().persistent().remove(&key);
-        true
-    } else {
-        false
     }
+    existing
 }

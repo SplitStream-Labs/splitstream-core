@@ -25,7 +25,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `claim_vested` | contributor | `contributor: Address` → `i128` | Transfers the newly vested amount directly, decreasing `VestingReserved` by the same amount. The formula is `vested = total * min(sequence - start_ledger, duration_ledgers) / duration_ledgers` with truncation toward zero; it pays directly, not into the pull-payment balance. Returns the amount claimed; `0` means nothing new has vested and is not an error. Bumps instance TTL. | `vested_claimed(contributor, claimable)`; none when the amount is 0 |
 | `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the 72h timelock. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
 | `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady`, and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
-| `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. Bumps instance TTL. | `sweep_cancelled()`; only when a request existed |
+| `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. The event is emitted only after the request is cleared from storage. Bumps instance TTL. | `sweep_cancelled(to, amount)`; only when a request existed |
 | `get_version` | none | — → `String` | Contract SemVer version, bound at compile time to `contracts/vault/Cargo.toml` (`CONTRACT_VERSION`). No storage access. | — |
 | `get_metadata` | none | — → `ContractMetadata` | Explorer/wallet metadata: `name` (`"SplitStreamVault"`), `version` (equals `get_version()`), `author` (maintainer link `"https://github.com/SplitStream-Labs/splitstream-core"`). All compile-time constants; no storage, no writes, no events. | — |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
@@ -58,7 +58,7 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | `vested_claimed` | `contributor, claimable` | none | `claim_vested` (only when amount > 0) |
 | `sweep_requested` | `to, amount` | none | `request_sweep` |
 | `sweep_executed` | `to, amount` | none | `execute_sweep` |
-| `sweep_cancelled` | none | none | `cancel_sweep` (only when a request existed) |
+| `sweep_cancelled` | `to, amount` | none | `cancel_sweep` (only when a request existed; carries the discarded recipient and amount) |
 
 Example: decode `claim_credited` with the SDK by matching the topic tuple and
 reading the topic fields:

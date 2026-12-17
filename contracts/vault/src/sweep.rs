@@ -69,7 +69,7 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     let to: MuxedAddress = (&request.to).into();
     token_client.transfer(&contract, &to, &request.amount);
-    storage::clear_sweep_request(env);
+    let _ = storage::clear_sweep_request(env);
 
     env.events().publish(
         (
@@ -83,15 +83,23 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 }
 
 /// Cancel any pending sweep request. Idempotent — no error when none is
-/// pending, and no event is emitted because no state changes.
+/// pending, and no event is emitted because no state changes. On a pending
+/// request the event carries the discarded `(to, amount)` and is emitted only
+/// after the request has been cleared from storage.
 pub(crate) fn cancel_sweep(env: &Env) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
     storage::bump_instance(env);
 
-    if storage::clear_sweep_request(env) {
-        env.events()
-            .publish((Symbol::new(env, EVENT_SWEEP_CANCELLED),), ());
+    if let Some(request) = storage::clear_sweep_request(env) {
+        env.events().publish(
+            (
+                Symbol::new(env, EVENT_SWEEP_CANCELLED),
+                request.to,
+                request.amount,
+            ),
+            (),
+        );
     }
     Ok(())
 }

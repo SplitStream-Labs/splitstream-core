@@ -16,7 +16,7 @@ use soroban_sdk::{
 use crate::errors::SplitStreamError;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::SWEEP_TIMELOCK_SECS;
-use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT};
+use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_SWEEP_CANCELLED};
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
@@ -676,6 +676,47 @@ mod fixed_vesting_sweep {
         );
         // Cancelling again with nothing pending is a no-op, not an error.
         t.client().cancel_sweep();
+    }
+
+    #[test]
+    fn sweep_cancel_emits_cancelled_event_with_discarded_request() {
+        let t = setup();
+        t.client().request_sweep(&t.oracle, &100);
+        t.client().cancel_sweep();
+
+        // Event snapshot: topic is the frozen `sweep_cancelled` name plus the
+        // discarded recipient and amount; data payload stays `()`.
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_SWEEP_CANCELLED),
+                        t.oracle.clone(),
+                        100_i128
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+        // The request is already cleared when the event is emitted.
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+
+        // Cancelling with nothing pending succeeds and emits nothing.
+        t.client().cancel_sweep();
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
     }
 
     #[test]

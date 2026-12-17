@@ -148,7 +148,7 @@ cancel_sweep()                             // admin auth — any time
 | `execute_sweep` before 72h | `SweepNotReady` (10). |
 | `execute_sweep` above free funds | `InsufficientFreeFunds` (18). Free funds are the token balance minus `get_total_credited()` and `get_vesting_reserved()` — see `get_available_funds()`. |
 | `execute_sweep` with no request | `NoSweepPending` (11). |
-| `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled` only if a request existed. |
+| `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled(to, amount)` with the discarded request only after it is cleared and only if a request existed. |
 
 The timelock is measured in ledger timestamp seconds, not sequence numbers.
 
