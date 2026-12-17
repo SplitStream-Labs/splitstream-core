@@ -126,17 +126,21 @@ duration, so a schedule never vests more than `total`. Behaviour is proven by
 and `vesting_rejects_invalid_params_and_missing_schedule` in
 `contracts/vault/src/test.rs`.
 
-## Sweep lifecycle (72-hour timeline)
+## Sweep lifecycle (configurable timelock, default 72-hour timeline)
 
-`request_sweep` records `{to, amount, requested_at}` and starts the
-`SWEEP_TIMELOCK_SECS = 259_200` second (72 hour) clock from
-`contracts/vault/src/sweep.rs`.
+`request_sweep` records `{to, amount, requested_at}` and starts the configured
+sweep timelock clock from `requested_at` (`contracts/vault/src/sweep.rs`). The
+default is `SWEEP_TIMELOCK_SECS = 259_200` seconds (72 hours) for existing
+deployments; `set_sweep_timelock` (admin-only) can change it to any value
+`>= MIN_SWEEP_TIMELOCK_SECS = 86_400` (24 hours floor). The unlock time is
+snapshotted at request time, so lowering the timelock never shortens an
+already-pending request's remaining wait.
 
 ```
-t=0 request_sweep -> pending
+t=0 request_sweep -> pending (unlock snapshotted)
   |-- request_sweep again: overwrite, timelock restarts at the new requested_at
-  |-- cancel_sweep: clear request (idempotent)
-  `-- t >= 72h execute_sweep:
+  |-- cancel_sweep: clear request (idempotent), emit sweep_cancelled(to, amount) if pending
+  `-- t >= max(snapshot, requested_at + current timelock) execute_sweep:
         amount <= balance(vault) - CreditedTotal - VestingReserved
         else InsufficientFreeFunds (18)
         transfer, clear request, emit sweep_executed

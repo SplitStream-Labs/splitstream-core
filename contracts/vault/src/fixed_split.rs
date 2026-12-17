@@ -11,8 +11,15 @@ use crate::types::*;
 /// Total basis points in a whole (100.00%).
 const BASIS_POINTS: i128 = 10_000;
 
+/// Maximum number of fixed-share recipients accepted by
+/// `configure_fixed_shares`. Bounds the `distribute_fixed` recipient loop so a
+/// distribution always fits one transaction's resource budget; a larger list
+/// is rejected with `InvalidShareTotal`.
+pub const MAX_FIXED_SHARES: u32 = 32;
+
 /// Validate and store the fixed share list. The basis-point values must sum
-/// to exactly 10_000.
+/// to exactly 10_000 and the list may hold at most `MAX_FIXED_SHARES`
+/// recipients.
 pub(crate) fn configure_fixed_shares(
     env: &Env,
     shares: &Vec<(Address, u32)>,
@@ -20,6 +27,10 @@ pub(crate) fn configure_fixed_shares(
     let admin = storage::get_admin(env)?;
     admin.require_auth();
     storage::bump_instance(env);
+
+    if shares.len() > MAX_FIXED_SHARES {
+        return Err(SplitStreamError::InvalidShareTotal);
+    }
 
     let mut sum: u64 = 0;
     for (_address, bps) in shares.iter() {

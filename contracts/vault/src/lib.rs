@@ -42,11 +42,13 @@ mod property_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Symbol, Vec,
+};
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{ClaimContext, ContractMetadata, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -248,7 +250,8 @@ impl SplitStreamVault {
         vesting::claim_vested(&env, &contributor)
     }
 
-    /// Register (or overwrite) a sweep request, starting the 72h timelock.
+    /// Register (or overwrite) a sweep request, starting the configured sweep
+    /// timelock (default 72h, floor 24h).
     pub fn request_sweep(env: Env, to: Address, amount: i128) -> Result<(), SplitStreamError> {
         sweep::request_sweep(&env, &to, amount)
     }
@@ -263,7 +266,30 @@ impl SplitStreamVault {
         sweep::cancel_sweep(&env)
     }
 
+    /// Configure the sweep timelock in seconds (admin-gated). Rejects values
+    /// below 24h (`MIN_SWEEP_TIMELOCK_SECS`) with `InvalidAmount`. Lowering it
+    /// never shortens an already-pending request's remaining wait.
+    pub fn set_sweep_timelock(env: Env, secs: u64) -> Result<(), SplitStreamError> {
+        sweep::set_sweep_timelock(&env, secs)
+    }
+
     // ── View functions (read-only, no auth) ────────────────────────────────
+
+    /// Contract version (SemVer), matching `Cargo.toml` and
+    /// `get_metadata().version`.
+    pub fn get_version(env: Env) -> String {
+        String::from_str(&env, CONTRACT_VERSION)
+    }
+
+    /// Explorer/wallet metadata: product name, version and maintainer link.
+    /// Pure compile-time constants — no storage read, no write, no event.
+    pub fn get_metadata(env: Env) -> ContractMetadata {
+        ContractMetadata {
+            name: String::from_str(&env, CONTRACT_NAME),
+            version: String::from_str(&env, CONTRACT_VERSION),
+            author: String::from_str(&env, CONTRACT_AUTHOR),
+        }
+    }
 
     /// Claimable pull-payment balance for a contributor.
     pub fn get_balance(env: Env, contributor: Address) -> i128 {
@@ -322,6 +348,11 @@ impl SplitStreamVault {
     /// The configured fixed split list.
     pub fn get_fixed_shares(env: Env) -> Vec<(Address, u32)> {
         storage::get_fixed_shares(&env)
+    }
+
+    /// Configured sweep timelock in seconds; `259_200` (72h) when never set.
+    pub fn get_sweep_timelock(env: Env) -> u64 {
+        storage::get_sweep_timelock(&env)
     }
 
     /// Sum of every contributor's outstanding pull-payment balance.

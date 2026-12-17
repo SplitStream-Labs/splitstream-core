@@ -1,6 +1,6 @@
 //! Data types shared by the vault's storage and logic modules.
 
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, String};
 
 /// Challenge-window state for one payout cycle.
 ///
@@ -72,6 +72,30 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
+
+/// Contract metadata exposed to explorers and wallets.
+///
+/// Every field is a compile-time constant — no storage is read or written by
+/// `get_metadata()`, so it answers on an uninitialized contract too.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractMetadata {
+    /// Product name; contains `SplitStreamVault`.
+    pub name: String,
+    /// SemVer version, identical to `get_version()` and `Cargo.toml`.
+    pub version: String,
+    /// Maintainer link for the deployment.
+    pub author: String,
+}
+
+/// Product name reported by `get_metadata()`.
+pub const CONTRACT_NAME: &str = "SplitStreamVault";
+/// Contract version reported by `get_version()` and `get_metadata()`.
+/// Compile-time bound to the crate version in `Cargo.toml`.
+pub const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Maintainer link reported by `get_metadata()`.
+pub const CONTRACT_AUTHOR: &str = "https://github.com/SplitStream-Labs/splitstream-core";
 
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]
