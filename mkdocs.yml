@@ -95,6 +95,10 @@ nav:
       - For maintainers: core/for-maintainers.md
       - Developer guide: core/developer-guide.md
       - Contributing: core/contributing.md
+      - ADR: Pull payments: core/adr/0001-pull-payments.md
+      - ADR: Root replacement: core/adr/0002-admin-only-root-replacement.md
+      - ADR: Distribution split: core/adr/0003-oracle-admin-distribution-split.md
+      - ADR: Sweep request: core/adr/0004-persistent-sweep-request.md
   - splitstream-actions:
       - Introduction: actions/introduction.md
       - How it works: actions/how-it-works.md

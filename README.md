@@ -189,6 +189,11 @@ scripts/           # assemble_docs.py — merges the three repos' docs for MkDoc
 
 These are deliberate, documented decisions (each noted in its commit message):
 
+Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments.md),
+[admin-only root replacement](docs/adr/0002-admin-only-root-replacement.md),
+[oracle/admin distribution split](docs/adr/0003-oracle-admin-distribution-split.md),
+[persistent sweep request](docs/adr/0004-persistent-sweep-request.md).
+
 - **Sweeps are capped at free funds.** `execute_sweep` compares the requested
   amount against the token balance minus `CreditedTotal` and
   `VestingReserved`, and fails with `InsufficientFreeFunds` otherwise. Without

@@ -150,3 +150,17 @@ state-changing call returns `NotInitialized` (code 1).
 - Bookkeeping is per-entry with a persistent TTL of `535_680` ledgers (~31 days
   at 5s). Entries are only refreshed when written — see the storage layout in the
   [contract reference](contract-reference.md#storage-layout).
+
+## Test coverage
+
+CI runs `cargo llvm-cov --all-targets --workspace --summary-only` in the
+`coverage` job, pins `cargo-llvm-cov` to 0.6.16, caches the binary, uploads the
+summary artifact and comments it on pull requests. No minimum threshold is
+enforced until a baseline is recorded.
+
+## MSRV
+
+CI runs an `msrv` job with Rust 1.91.0 (plus the `wasm32v1-none` target) to
+verify the declared MSRV. A failure message points to `cargo tree -i <crate>`.
+The MSRV is documented in `Cargo.toml`; the job should be required for merge
+when branch protection is updated.

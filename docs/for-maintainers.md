@@ -165,3 +165,11 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Scheduled weekly CI
+
+`.github/workflows/ci.yml` runs on a weekly cron (Monday 04:00 UTC) and has a
+manual `workflow_dispatch` trigger. On a scheduled failure, the
+`weekly_failure_tracker` job opens one tracking issue `[Weekly CI] scheduled
+run failed` or comments on the existing open one. The job has read-only
+contents permission, issue-write permission and no deployment secrets.
