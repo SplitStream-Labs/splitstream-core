@@ -27,6 +27,10 @@ Rules and gotchas:
 
 - The basis points must sum to **exactly** 10 000, or the call fails with
   `InvalidShareTotal` (9). 9 999 is as invalid as 5 001.
+- The list may hold at most `MAX_FIXED_SHARES = 32` recipients. More than 32
+  fails with `TooManyFixedShares` (21) even if the bps sum to 10 000: the
+  distribution loops over the list in one transaction, and the cap keeps it
+  inside the transaction budget (~2.6M CPU instructions at 32 recipients).
 - An empty list sums to 0 and is therefore also rejected. You cannot clear the
   split list once configured — you can only replace it with another list that
   sums to 10 000.
@@ -131,26 +135,33 @@ correction.
 
 ## The sweep mechanism
 
-The emergency exit for pooled funds, protected by a 72-hour timelock so a
-compromised admin key cannot drain the vault in one transaction.
+The emergency exit for pooled funds, protected by a 72-hour timelock by default
+(admin-configurable down to a 24-hour floor) so a compromised admin key cannot
+drain the vault in one transaction.
 
 ```rust
-request_sweep(to: Address, amount: i128)   // admin auth — starts the 72h clock
-execute_sweep()                            // admin auth — after 72h
+request_sweep(to: Address, amount: i128)   // admin auth — starts the timelock clock
+execute_sweep()                            // admin auth — after the request's timelock
 cancel_sweep()                             // admin auth — any time
+set_sweep_timelock(secs: u64)              // admin auth — 24h floor, default 72h
+get_sweep_timelock()                       // read-only — configured value
 ```
 
 | Step | Behavior |
 |---|---|
-| `request_sweep` | Registers `{ to, amount, requested_at }`. Rejects `amount <= 0` with `InvalidAmount`. Emits `sweep_requested`. |
+| `request_sweep` | Registers `{ to, amount, requested_at, timelock_secs }` where `timelock_secs` is the configured value captured at request time. Rejects `amount <= 0` with `InvalidAmount`. Emits `sweep_requested`. |
 | `request_sweep` again | Overwrites the pending request and **restarts the timelock** from the new `requested_at`. |
-| `execute_sweep` | Requires `elapsed >= SWEEP_TIMELOCK_SECS = 259_200` (72h) and `amount <=` the vault's free funds. Transfers the amount, clears the request, emits `sweep_executed`. |
-| `execute_sweep` before 72h | `SweepNotReady` (10). |
+| `set_sweep_timelock` | Sets the timelock used by future requests. Rejects `secs < MIN_SWEEP_TIMELOCK_SECS = 86_400` (24h) with `SweepTimelockTooShort` (20), emits `sweep_timelock_changed(old, new)`. A pending request keeps its captured timelock, so lowering the setting never shortens its remaining wait. |
+| `execute_sweep` | Requires `elapsed >= request.timelock_secs` (default `SWEEP_TIMELOCK_SECS = 259_200` = 72h) and `amount <=` the vault's free funds. Transfers the amount, clears the request, emits `sweep_executed`. |
+| `execute_sweep` before the timelock | `SweepNotReady` (10). |
 | `execute_sweep` above free funds | `InsufficientFreeFunds` (18). Free funds are the token balance minus `get_total_credited()` and `get_vesting_reserved()` — see `get_available_funds()`. |
 | `execute_sweep` with no request | `NoSweepPending` (11). |
-| `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled` only if a request existed. |
+| `cancel_sweep` | Clears any pending request, idempotent, emits `sweep_cancelled(to, amount)` (the discarded recipient and amount) only if a request existed, after the request is cleared. |
 
 The timelock is measured in ledger timestamp seconds, not sequence numbers.
+The admin can configure it with `set_sweep_timelock` (minimum 24 hours,
+default 72 hours); lowering it never shortens a request that is already
+pending.
 
 Two things to know before sweeping:
 

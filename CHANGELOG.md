@@ -34,6 +34,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `get_metadata()` read-only view returning a compile-time `ContractMetadata`:
+  `name` includes `SplitStreamVault`, `version` is the crate semantic version
+  `0.1.0` shared with `get_version()`, and `author` is `SplitStream Labs`. No
+  storage access, no auth and no TTL bump.
+- Configurable sweep timelock: admin-only `set_sweep_timelock(secs)` with a
+  24-hour floor (`MIN_SWEEP_TIMELOCK_SECS = 86_400`, rejected below it with the
+  new `SweepTimelockTooShort` error 20), a `get_sweep_timelock()` view and the
+  `sweep_timelock_changed(old, new)` event. The default remains 72 hours
+  (`SWEEP_TIMELOCK_SECS = 259_200`); each request captures the timelock in
+  force when it was made, so changing the setting never shortens an already
+  pending request.
+- `MAX_FIXED_SHARES = 32` cap on `configure_fixed_shares`, returning the new
+  append-only `TooManyFixedShares` error 21 when exceeded. At the cap one
+  `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
+  memory in the SDK test estimator.
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle
@@ -63,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cancel_sweep` now emits `sweep_cancelled(to, amount)` with the discarded
+  recipient and amount, after the request has been cleared. Cancelling with no
+  pending request still succeeds and emits nothing.
+- `SweepRequestData` gains `timelock_secs`, captured from the configured sweep
+  timelock at request time.
 - Dependencies and tooling aligned on `soroban-sdk` 28.0.0 and `stellar-cli`
   28.1.0 (CI previously pinned CLI 27.1.0 while Cargo resolved SDK 28.0.0, and
   the docs still advertised 27.0.6). SDK 28 refuses to emit a contract artifact
