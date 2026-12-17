@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -12,24 +15,51 @@ env:
   # CI matches the one used for the Testnet deployment. SDK 28 refuses to
   # produce a contract artifact under a CLI older than 25.2.0.
   STELLAR_CLI_VERSION: 28.1.0
+  STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
 
 jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32v1-none
           components: clippy
 
-      - name: Install stellar-cli (prebuilt binary)
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'contracts/vault/Cargo.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Cache stellar-cli tarball
+        id: stellar_cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/stellar-cli.tar.gz
+          key: stellar-cli-${{ runner.os }}-${{ env.STELLAR_CLI_VERSION }}
+
+      - name: Download stellar-cli if cache missed
+        if: steps.stellar_cache.outputs.cache-hit != 'true'
         run: |
           curl -sL -o /tmp/stellar-cli.tar.gz \
             "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+
+      - name: Verify stellar-cli checksum
+        if: steps.stellar_cache.outputs.cache-hit != 'true'
+        run: |
+          echo "${STELLAR_CLI_SHA256}  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+
+      - name: Install stellar-cli (prebuilt binary)
+        run: |
           tar xzf /tmp/stellar-cli.tar.gz -C /tmp
           mkdir -p "$HOME/.local/bin"
           cp /tmp/stellar "$HOME/.local/bin/stellar"
@@ -50,3 +80,27 @@ jobs:
       # separately so regressions in the deployable artifact fail CI.
       - name: stellar contract build
         run: stellar contract build --package splitstream-vault
+
+  python-scripts:
+    name: python script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: run script tests
+        run: python3 -m unittest discover -s scripts -v
+
+  dependency-review:
+    name: dependency review
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high

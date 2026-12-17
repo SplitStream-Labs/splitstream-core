@@ -1,0 +1,26 @@
+name: Stale
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  stale:
+    name: stale
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@v9
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          days-before-stale: 90
+          days-before-close: 120
+          stale-issue-message: 'This issue has been inactive for 90 days and will be closed in 30 days unless activity continues.'
+          close-issue-message: 'Closed due to inactivity after 120 days.'
+          exempt-issue-labels: 'security,bug,good first issue,pinned'
+          stale-pr-message: 'This PR has been inactive for 90 days and will be closed in 30 days unless activity continues.'
+          exempt-pr-labels: 'security,bug,pinned'

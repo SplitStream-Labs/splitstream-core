@@ -9,3 +9,5 @@ settlement logic itself. Read in this order:
 4. [For maintainers](for-maintainers.md) — the admin operations: fixed splits, vesting schedules, disputes, and sweeps.
 5. [Developer guide](developer-guide.md) — toolchain, build and test commands, and deployment steps.
 6. [Contributing](contributing.md) — the cross-repo contract this repo's interface is part of, and how to land changes.
+7. [Upgrades](upgrades.md) — template for contract upgrades and storage migrations.
+8. [Repository security scanning](security-scanning.md) — malware scanner rules, usage and allowlist policy.
