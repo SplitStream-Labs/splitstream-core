@@ -165,3 +165,10 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Threat model and audit preparation
+
+The [invariant-to-test table](https://github.com/SplitStream-Labs/splitstream-core/blob/main/SECURITY.md#invariants-mapped-to-code-and-tests)
+maps every invariant in SECURITY.md to its enforcing code and test. The table
+is the audit-preparation checklist: invariants marked Partial or Gap are
+tracked in issues #152 and #160.

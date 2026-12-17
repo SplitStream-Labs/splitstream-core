@@ -69,26 +69,86 @@ was posted with cannot over-pay.
 ## Worked example: fixed splits and dust
 
 The fixed-split formula is integer basis-point math with truncation toward zero,
-per recipient:
+applied per recipient and never to a running remainder:
 
 ```
-share = amount * bps / 10_000
+share_i = amount * bps_i / 10_000
 ```
 
-With shares of `5_000` / `3_000` / `2_000` bps:
+**Two recipients, exact split.** Shares `6_000` and `4_000` bps, amount
+`1_000_000` stroops. Each payout is exact: `1_000_000 * 6_000 / 10_000 = 600_000`
+and `1_000_000 * 4_000 / 10_000 = 400_000`. Credited total is `1_000_000`, dust
+is `0`, and the vault keeps whatever it held before. If the vault held exactly
+`1_000_000` and nothing was reserved, `get_available_funds` returns `0` because
+both balances are credited liabilities.
 
-| Call | 50.00% | 30.00% | 20.00% | Credited | Left in vault |
-|---|---|---|---|---|---|
-| `distribute_fixed(1_000)` | 500 | 300 | 200 | 1 000 | 0 |
-| `distribute_fixed(9)` | 4 | 2 | 1 | 7 | 2 |
+**Three recipients with truncation.** Shares `3_333`, `3_333` and `3_334` bps,
+amount `100` stroops. Payouts are `100 * 3_333 / 10_000 = 33`, `33` and
+`100 * 3_334 / 10_000 = 33`. Credited total is `99`; dust is `1` stroop, which
+stays in the vault and is not credited to anyone. If the vault held `100` and
+had no other liabilities, `get_available_funds` is `100 - 99 = 1` — the dust is
+sweepable free funds.
 
-The second row shows dust. `9 * 5_000 / 10_000 = 4.5` truncates to 4,
-`9 * 3_000 / 10_000 = 2.7` to 2, and `9 * 2_000 / 10_000 = 1.8` to 1. Seven
-units are credited; the remaining 2 stay in the vault. After both calls the
-balances are 504 / 302 / 201.
+In both examples the formula is applied independently to each recipient. The
+earlier `50/30/20` example with amount `9` credits `4`, `2` and `1` (dust `2` in
+the vault). Dust is never redistributed; distribute larger amounts or accept
+that the remainder accumulates in the vault.
 
-Dust is never redistributed. Split amounts large enough to distribute with
-negligible truncation, or accept that the remainder accumulates in the vault.
+## Vesting math
+
+Vesting is linear in ledger sequence numbers, not timestamps:
+
+```
+elapsed   = min(max(current_ledger - start_ledger, 0), duration_ledgers)
+vested    = total * elapsed / duration_ledgers        (integer truncation toward zero)
+claimable = max(vested - claimed, 0)
+```
+
+`claim_vested` transfers `claimable` directly to the contributor, not into the
+pull-payment `Balance`; it does not credit a pull-payment balance and does not
+touch `get_balance`.
+
+Worked example: `total = 1_000`, `duration_ledgers = 100`, created at ledger
+`100`. At 0% (ledger 100) vested is `0`; at 25% (ledger 125) vested is
+`250`; at 50% (ledger 150) vested is `500`; at 100% (ledger 200) vested is
+`1_000`. Each claim pays the difference from the prior claim.
+
+Re-creating a schedule preserves `claimed` and resets `start_ledger` to the
+current ledger; `total` can never shrink below `claimed` (rejected with
+`InvalidAmount`). Example: after claiming `500`, an admin recreates a schedule
+with `total = 800`, `duration = 100`. The new schedule remembers `claimed =
+500`, starts at zero elapsed, and vests only `800 - 500 = 300` new stroops over
+its life; a `total` of `400` is rejected. A zero-duration schedule is rejected
+with `InvalidAmount`; an elapsed value above the duration is capped at the
+duration, so a schedule never vests more than `total`. Behaviour is proven by
+`vesting_releases_linearly_and_transfers_directly`,
+`vesting_recreate_preserves_claimed`, `vesting_recreate_below_claimed_is_rejected`
+and `vesting_rejects_invalid_params_and_missing_schedule` in
+`contracts/vault/src/test.rs`.
+
+## Sweep lifecycle (72-hour timeline)
+
+`request_sweep` records `{to, amount, requested_at}` and starts the
+`SWEEP_TIMELOCK_SECS = 259_200` second (72 hour) clock from
+`contracts/vault/src/sweep.rs`.
+
+```
+t=0 request_sweep -> pending
+  |-- request_sweep again: overwrite, timelock restarts at the new requested_at
+  |-- cancel_sweep: clear request (idempotent)
+  `-- t >= 72h execute_sweep:
+        amount <= balance(vault) - CreditedTotal - VestingReserved
+        else InsufficientFreeFunds (18)
+        transfer, clear request, emit sweep_executed
+```
+
+`InsufficientFreeFunds` is the liability cap: `CreditedTotal` (all pull-payment
+balances) plus `VestingReserved` (`sum(total - claimed)`) are reserved, so a
+sweep can only move free funds. Storage TTL matters here: the pending request is
+persistent (`SweepRequest`) because temporary storage's ~1-day Mainnet maximum
+TTL is shorter than the 72-hour timelock. The state diagram complements the
+[sequence diagram](#sequence-diagrams); see the
+[maintainer runbook](for-maintainers.md#the-sweep-mechanism).
 
 ## The challenge window
 
