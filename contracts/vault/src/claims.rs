@@ -8,6 +8,25 @@ use crate::merkle;
 use crate::storage;
 use crate::types::CHALLENGE_WINDOW_SECS;
 
+/// Whether claims are open for a cycle under the same rule `credit_claim`
+/// enforces. Unposted cycles are not open.
+pub(crate) fn is_claims_open(env: &Env, cycle_id: u64) -> bool {
+    match storage::get_cycle_info(env, cycle_id) {
+        Some(cycle) => {
+            let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
+            elapsed >= CHALLENGE_WINDOW_SECS
+        }
+        None => false,
+    }
+}
+
+/// Challenge deadline for a cycle (`posted_at + CHALLENGE_WINDOW_SECS`), or
+/// `None` when the cycle has not been posted.
+pub(crate) fn get_challenge_deadline(env: &Env, cycle_id: u64) -> Option<u64> {
+    storage::get_cycle_info(env, cycle_id)
+        .map(|cycle| cycle.posted_at.saturating_add(CHALLENGE_WINDOW_SECS))
+}
+
 /// Credit a contributor's claimable balance for a cycle.
 ///
 /// Enforcement order: cycle exists → challenge window elapsed → not already

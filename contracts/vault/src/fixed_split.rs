@@ -21,7 +21,12 @@ pub(crate) fn configure_fixed_shares(
     storage::bump_instance(env);
 
     let mut sum: u64 = 0;
-    for (_address, bps) in shares.iter() {
+    let mut seen: Vec<Address> = Vec::new(env);
+    for (address, bps) in shares.iter() {
+        if seen.iter().any(|seen_address| seen_address == address) {
+            return Err(SplitStreamError::DuplicateRecipient);
+        }
+        seen.push_back(address.clone());
         sum += u64::from(bps);
     }
     if sum != 10_000 {

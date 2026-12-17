@@ -987,3 +987,123 @@ mod auth {
         );
     }
 }
+
+mod simplex_features {
+    use super::*;
+
+    #[test]
+    fn claim_views_agree_with_credit_claim_at_boundaries() {
+        let t = setup();
+        let client = t.client();
+        let contributor = Address::generate(&t.env);
+
+        assert!(!client.is_claims_open(&1));
+        assert_eq!(client.get_challenge_deadline(&1), None);
+
+        let manifest = [(contributor.clone(), 100_i128)];
+        let (root, entries) = build_manifest(&t.env, &manifest);
+        t.env.ledger().set_timestamp(1_000);
+        client.post_cycle_root(&1, &root, &100);
+        assert_eq!(
+            client.get_challenge_deadline(&1),
+            Some(1_000 + CHALLENGE_WINDOW_SECS)
+        );
+        let proof = proof_for(&entries, &contributor);
+
+        // One second before the deadline: view false and claim rejected.
+        t.env
+            .ledger()
+            .set_timestamp(1_000 + CHALLENGE_WINDOW_SECS - 1);
+        assert!(!client.is_claims_open(&1));
+        assert_eq!(
+            client.try_credit_claim(&contributor, &1, &100, proof),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // At the deadline: view true and claim succeeds.
+        t.env.ledger().set_timestamp(1_000 + CHALLENGE_WINDOW_SECS);
+        assert!(client.is_claims_open(&1));
+        fund_vault(&t, 100);
+        client.credit_claim(&contributor, &1, &100, proof);
+    }
+
+    #[test]
+    fn configure_rejects_adjacent_and_non_adjacent_duplicates() {
+        let t = setup();
+        let client = t.client();
+        let a = Address::generate(&t.env);
+        let b = Address::generate(&t.env);
+
+        let adjacent = vec![&t.env, (a.clone(), 5_000_u32), (a.clone(), 5_000_u32)];
+        assert_eq!(
+            client.try_configure_fixed_shares(&adjacent),
+            Err(Ok(SplitStreamError::DuplicateRecipient))
+        );
+
+        let non_adjacent = vec![
+            &t.env,
+            (a.clone(), 3_000_u32),
+            (b.clone(), 4_000_u32),
+            (a.clone(), 3_000_u32),
+        ];
+        assert_eq!(
+            client.try_configure_fixed_shares(&non_adjacent),
+            Err(Ok(SplitStreamError::DuplicateRecipient))
+        );
+
+        let valid = vec![&t.env, (a.clone(), 4_000_u32), (b.clone(), 6_000_u32)];
+        client.configure_fixed_shares(&valid);
+        assert_eq!(client.get_fixed_shares(), valid);
+    }
+
+    #[test]
+    fn min_deposit_defaults_to_zero_and_guards_deposits() {
+        let t = setup();
+        let client = t.client();
+        assert_eq!(
+            t.env
+                .as_contract(&t.contract_id, || crate::storage::get_min_deposit(&t.env)),
+            0
+        );
+        fund_vault(&t, 10); // default 0 still allows normal deposits
+
+        client.set_min_deposit(&100);
+        assert_eq!(
+            t.env
+                .as_contract(&t.contract_id, || crate::storage::get_min_deposit(&t.env)),
+            100
+        );
+        assert_eq!(
+            client.try_deposit(&t.admin, &99),
+            Err(Ok(SplitStreamError::InvalidAmount))
+        );
+        t.sac().mint(&t.admin, &200);
+        client.deposit(&t.admin, &100);
+
+        // Admin can set back to 0.
+        client.set_min_deposit(&0);
+        client.deposit(&t.admin, &1);
+    }
+
+    #[test]
+    fn cycle_posted_event_includes_posted_at_without_changing_topics() {
+        let t = setup();
+        let client = t.client();
+        t.env.ledger().set_timestamp(777);
+        let root = BytesN::from_array(&t.env, &[0x77; 32]);
+        client.post_cycle_root(&5, &root, &100);
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (Symbol::new(&t.env, "cycle_posted"), 5_u64, root, 100_i128).into_val(&t.env),
+                    777_u64.into_val(&t.env),
+                )
+            ]
+        );
+        assert_eq!(client.get_cycle_info(&5).unwrap().posted_at, 777);
+    }
+}

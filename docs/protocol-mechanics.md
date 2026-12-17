@@ -127,6 +127,12 @@ rejected with `ClaimsAlreadyStarted` — permanently, even if the 24 hours have
 not elapsed. One contributor claiming is enough to finalize the root for
 everyone.
 
+**Views: `is_claims_open(cycle_id)` returns the same boolean `credit_claim`
+enforces, and `get_challenge_deadline(cycle_id)` returns
+`posted_at + 86_400` (or `None` before posting). Example: a root posted at
+timestamp 1,000 has deadline `87_400`; `is_claims_open` is `false` at
+`87_399` and `true` at `87_400`.
+
 **The boundary.** The two paths cross cleanly at exactly `t + 86_400`:
 replacement requires `elapsed < 86_400`, and claims require
 `elapsed >= 86_400`. At that instant replacement is closed and claims are open.
