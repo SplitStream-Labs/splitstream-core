@@ -94,6 +94,7 @@ cargo clippy --all-targets -- -D warnings
 # Deployable wasm — build with stellar-cli, never `cargo build` for the crate
 stellar contract build --package splitstream-vault
 # artifact: target/wasm32v1-none/release/splitstream_vault.wasm (~20 KB)
+# size budget: 25600 bytes (CI fails above this)
 ```
 
 CI (`.github/workflows/ci.yml`) runs `cargo check`, `cargo test`,

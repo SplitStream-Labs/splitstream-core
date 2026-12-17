@@ -71,3 +71,26 @@ jobs:
       # separately so regressions in the deployable artifact fail CI.
       - name: stellar contract build
         run: stellar contract build --package splitstream-vault
+
+      - name: wasm size budget
+        run: |
+          set -euo pipefail
+          WASM="target/wasm32v1-none/release/splitstream_vault.wasm"
+          SIZE=$(stat -c%s "$WASM")
+          CEILING=25600
+          echo "wasm size: $SIZE bytes (ceiling $CEILING)"
+          if [ "$SIZE" -gt "$CEILING" ]; then
+            echo "::error::wasm size $SIZE exceeds ceiling $CEILING"
+            exit 1
+          fi
+
+  semgrep:
+    name: semgrep static analysis
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: returntocorp/semgrep-action@v1
+        with:
+          config: .semgrep.yml

@@ -106,3 +106,7 @@ boundaries:
   leave dust in the vault; it is swept or re-distributed in later cycles.
 - The challenge window and sweep timelock are measured in ledger **timestamps**
   (seconds), not ledger sequence numbers, per the spec.
+
+## Secret scanning
+
+gitleaks runs on push and pull requests via `.github/workflows/security.yml`.

@@ -68,3 +68,7 @@ verification — treat it as a breaking protocol change.
   replacement.
 - Run `cargo test --workspace` and keep `cargo clippy --all-targets` clean
   before opening a PR.
+
+## Stale policy
+
+Issues are marked stale after 90 days and closed after 120 days.
