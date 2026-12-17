@@ -49,6 +49,14 @@ Proofs use the sorted-pair convention (each pair is hashed in ascending byte
 order), so left/right order never matters. Any change here breaks on-chain
 verification — treat it as a breaking protocol change.
 
+## Workflow action pinning
+
+Every GitHub Action in `.github/workflows/` must be pinned to a full 40-character
+commit SHA with a trailing comment naming the version, for example
+`uses: actions/checkout@3d3c42... # v7`. Dependabot's `github-actions` ecosystem
+keeps the SHAs current. `python3 scripts/malware_scan.py --strict` must report
+no workflow warnings.
+
 ## Git workflow
 
 - One commit per logical unit: one function, one type file, one test block.
