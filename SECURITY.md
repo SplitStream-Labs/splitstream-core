@@ -55,14 +55,20 @@ The vault holds pooled funds in a single SEP-41 token. Actors and trust
 boundaries:
 
 - **Admin** — governance: initializes the vault, replaces cycle roots within
-  the dispute window, configures fixed shares, creates vesting schedules, and
+  the dispute window, configures fixed shares, creates vesting schedules,
+  rotates the oracle key, hands over the admin role, and
   requests/executes/cancels sweeps. A compromised admin key cannot instantly
   drain the pool: sweeps are subject to a 72-hour timelock, and the admin
   cannot override the oracle's dispute window (root replacement is admin-only
-  but bounded by the 24h window and one-replacement rule).
+  but bounded by the 24h window and one-replacement rule). Admin rotation is
+  two-step (`transfer_admin` then `accept_admin`), so a typo cannot hand the
+  vault to an unusable address and the old admin keeps its powers until the
+  pending admin accepts.
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
-  challengeable by the admin for 24h before any claim can extract funds.
+  challengeable by the admin for 24h before any claim can extract funds. The
+  oracle key can be rotated by the admin with `set_oracle` without touching
+  cycles, balances or sweep state.
 - **Contributors** — can only claim what they can prove against the stored
   root, once per cycle, and can only withdraw their own credited balance.
 
@@ -95,6 +101,13 @@ boundaries:
 11. **No entry point can be bricked by a lapsed instance TTL** — every
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
+12. **Admin handover is two-step** — `transfer_admin` only records a pending
+    admin in persistent storage (`PendingAdmin`, TTL extended) and emits
+    `admin_transfer_started`; the current admin keeps every power until the
+    pending admin calls `accept_admin`, which swaps `Admin`, clears the pending
+    entry and emits `admin_transferred`. A pending entry that is never accepted
+    expires with the persistent TTL (~31 days) and the transfer must be
+    restarted; a second `transfer_admin` overwrites the pending address.
 
 ### Invariants mapped to code and tests
 
@@ -111,13 +124,25 @@ boundaries:
 | 9 | No over-payment per cycle | `claims.rs::credit_claim` | `solvency::claims_are_capped_at_the_posted_cycle_total` | Tested |
 | 10 | Integer basis-point math, no unbounded loops | `fixed_split.rs::internal_distribute_fixed` | `fixed_vesting_sweep::distribute_fixed_credits_basis_point_shares` | Tested |
 | 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #159/#160 (TTL exercise) | Gap |
+| 12 | Two-step admin handover | `lib.rs::transfer_admin`, `lib.rs::accept_admin`, `storage::PendingAdmin` | `auth::admin_handover_is_two_step_and_auth_scoped`, `admin_transfer::transfer_admin_emits_event_and_accept_swaps_admin`, `admin_transfer::second_transfer_overwrites_pending_admin` | Tested |
 
 ## Known considerations
 
 - `distribute_fixed` is oracle-gated only (the SDK has no caller-introspection
   API); see the README design-decisions section. The oracle is an operational
   trust anchor — its key should be held by the CI system with appropriate
-  controls.
+  controls. If the oracle key is compromised or the relay moves, the admin can
+  rotate it with `set_oracle(new_oracle)`; the old key fails auth immediately
+  and the new key can post for unposted cycles with no timelock. See the
+  [oracle rotation checklist](docs/for-maintainers.md#rotating-the-oracle-key).
+- Admin handover is two-step and cannot be completed unilaterally:
+  `transfer_admin(new_admin)` records a pending admin, and `accept_admin()`
+  requires the pending admin's signature before `Admin` is swapped. The old
+  admin keeps its powers (including the ability to overwrite the pending value)
+  until that call. The pending entry lives in persistent storage with the
+  standard ~31-day TTL, so a handover left unaccepted for longer expires and
+  must be restarted by the current admin. See the
+  [admin key operations runbook](docs/for-maintainers.md#admin-key-operations-runbook).
 - Vesting rewards are paid directly from the vault's token balance rather than
   credited to a pull-payment balance, so a vesting claim relies on the vault
   holding the funds. `get_available_funds` and `get_vesting_reserved` expose the

@@ -6,8 +6,9 @@ admin-gated except `distribute_fixed`, which is oracle-gated.
 The admin and oracle addresses and the settlement token are set once in
 `initialize`. The oracle (CI relay) key can be rotated by the admin with
 `set_oracle` (see [Rotating the oracle key](#rotating-the-oracle-key)). The
-admin key is still permanent in this release, and there is no function to
-change the settlement token.
+admin key is handed over with a two-step `transfer_admin` / `accept_admin`
+flow (see [Admin key operations runbook](#admin-key-operations-runbook)).
+There is no function to change the settlement token.
 
 ## Rotating the oracle key
 
@@ -206,6 +207,84 @@ Two things to know before sweeping:
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
 
+## Admin key operations runbook
+
+### Custody
+
+- The admin key is the governance key: it gates root replacement, fixed
+  shares, vesting, oracle rotation, admin handover and sweeps. Keep it in cold
+  or hardware-backed custody with a documented backup.
+- The oracle key is the automated CI relay key. It can post roots and trigger
+  fixed distributions but cannot move funds or touch admin state. See
+  [Rotating the oracle key](#rotating-the-oracle-key).
+- Admin moves are two-step (the incoming key must sign `accept_admin`); oracle
+  moves are admin-initiated with `set_oracle`. Neither key can be handed to an
+  arbitrary address without the admin's signature.
+
+### Handing over the admin key (two-step)
+
+```rust
+transfer_admin(new_admin: Address)   // admin auth — propose
+accept_admin()                       // pending admin auth — complete
+```
+
+`transfer_admin` stores `new_admin` in persistent storage (`PendingAdmin`),
+extends its TTL to `PERSISTENT_TTL_LEDGERS` (~31 days) and emits
+`admin_transfer_started(current_admin, new_admin)`. The current admin keeps
+every power until `accept_admin` succeeds: only the pending admin can call it,
+and that call swaps `Admin`, clears `PendingAdmin` and emits
+`admin_transferred(old_admin, new_admin)`. Calling `accept_admin` with nothing
+pending fails with `NoPendingAdmin` (20). A second `transfer_admin` overwrites
+the pending address and restarts its TTL.
+
+Operational checklist:
+
+1. Agree the new admin address with the incoming maintainer out of band and
+   verify it byte-for-byte; a wrong pending address is recoverable because the
+   old admin still holds power until accept.
+2. From the current admin key, submit `transfer_admin(new_admin)` and confirm
+   the `admin_transfer_started(current_admin, new_admin)` event carries the
+   intended addresses.
+3. Have the incoming admin verify they control `new_admin` and can sign for it,
+   then submit `accept_admin()` from that key. Confirm the transaction emits
+   `admin_transferred(old_admin, new_admin)`.
+4. Confirm `accept_admin()` now fails with `NoPendingAdmin` and that the new
+   admin can perform an admin-gated call (for example `configure_fixed_shares`
+   with the existing list).
+5. Confirm the old admin key is rejected for admin-gated calls, then retire it
+   from custody and runbooks.
+6. If the handover is called off before accept, the current admin simply
+   overwrites the pending value or lets it expire; no state other than
+   `PendingAdmin` changed.
+
+The pending entry survives ordinary ledger progression because its persistent
+TTL is bumped on write (~31 days at 5s ledgers). If it is not accepted within
+that window it expires and the transfer must be restarted; cycles, balances and
+sweep state are never affected by an admin handover.
+
+### Sweep monitoring and incident response
+
+- Monitor `sweep_requested` events and `get_sweep_request()`. A pending sweep
+  is visible for the full 72-hour timelock (`ready_at = requested_at +
+  SWEEP_TIMELOCK_SECS`), during which contributors can `withdraw` credited
+  balances and `claim_vested` accrued amounts.
+- If a sweep is unexpected, the admin can `cancel_sweep()` immediately; it is
+  idempotent and emits `sweep_cancelled` when a request existed. `execute_sweep`
+  is capped at `get_available_funds()`, so credited balances and vesting
+  liability cannot be swept.
+- If a root looks wrong inside the 24-hour challenge window and before any
+  claim, use `challenge_and_replace_root` once. After the window or after the
+  first claim the root is final; post a new cycle instead.
+- If an oracle key is suspected compromised, rotate it immediately with
+  `set_oracle(new_oracle)` (admin-gated, no timelock) and revoke the old key in
+  CI. The old key fails auth for `post_cycle_root` and `distribute_fixed`
+  immediately; existing cycles and balances are untouched.
+- If the admin key is suspected compromised, hand over to a new admin address
+  and cancel any pending sweep you did not authorize. The 72-hour sweep
+  timelock is the main delay against a stolen admin key.
+- If the contract instance stops responding, see
+  [Recovering from a lapsed instance TTL](#recovering-from-a-lapsed-instance-ttl).
+
 ## Recovering from a lapsed instance TTL
 
 Every state-changing entry point calls `storage::bump_instance`, which extends
@@ -227,8 +306,8 @@ Recovery on Testnet:
 4. Re-run the sweep/claims checks if the lapse happened during an operation.
 
 Persistent entries (`CycleData`, `CycleClaimed`, `Balance`, `FixedShares`,
-`Vesting`, `SweepRequest`, `CycleClaimedTotal`) have their own TTL of
-`PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
+`Vesting`, `SweepRequest`, `CycleClaimedTotal`, `PendingAdmin`) have their own
+TTL of `PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
 independently. If a persistent entry lapses, its accounting data is lost; no
 entry in this contract archives expired data. Monitor TTL headroom for the
 instance and for active cycles, especially before the 24-hour challenge window

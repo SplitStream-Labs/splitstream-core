@@ -123,8 +123,8 @@ to `main`. A second workflow (`.github/workflows/malware-scan.yml`) runs
 **instance** storage; the instance TTL is bumped on *every* state-changing
 entry point, not just the admin-gated ones, because a lapsed instance is
 unreachable at all. `CycleData`, `CycleClaimed`, `CycleClaimedTotal`,
-`Balance`, `FixedShares`, `Vesting` and `SweepRequest` live in **persistent**
-storage; every write extends the entry TTL in the same call
+`Balance`, `FixedShares`, `Vesting`, `SweepRequest` and `PendingAdmin` live in
+**persistent** storage; every write extends the entry TTL in the same call
 (`storage::bump_persistent`) — a missing `extend_ttl` is the classic Soroban bug
 where accounting silently expires.
 
@@ -140,6 +140,8 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 |---|---|---|
 | `initialize(admin, oracle, token)` | admin | One-time setup; stores admin/oracle/SEP-41 token. |
 | `set_oracle(new_oracle)` | admin | Rotates the oracle key; old key fails auth, new key can post immediately. |
+| `transfer_admin(new_admin)` | admin | Starts a two-step admin handover; current admin keeps powers until accept. |
+| `accept_admin()` | pending admin | Completes the handover, swaps `Admin`, clears the pending entry. |
 | `deposit(from, amount)` | from | Pulls `amount` of the token into the vault. |
 | `post_cycle_root(cycle_id, root, total_amount)` | oracle | Posts a payout-manifest root; one post per cycle. |
 | `challenge_and_replace_root(cycle_id, new_root, new_total_amount)` | admin | Replaces the root within the dispute window (once). |
@@ -228,6 +230,12 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
 - **`claim_vested` with no schedule returns `NoVestingSchedule`** (error 17) —
   a dedicated variant so downstream SDKs can distinguish "no schedule" from
   "no balance".
+- **Admin handover is two-step.** `transfer_admin` records a pending admin in
+  persistent storage and emits `admin_transfer_started`; `accept_admin` must be
+  signed by that pending admin, swaps `Admin`, clears the entry and emits
+  `admin_transferred`. A typo cannot hand the vault to an unusable address and
+  the old admin keeps its powers until accept. The oracle key rotates through
+  the admin-gated `set_oracle`, which emits `oracle_changed(old, new)`.
 - **Event topic names are full `Symbol`s** (e.g. `"claim_credited"`,
   `"cycle_root_replaced"`) via the (deprecated-but-supported)
   `Events::publish` API, preserving the frozen topic names from the spec.

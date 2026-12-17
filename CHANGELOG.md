@@ -34,6 +34,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Two-step admin handover: `transfer_admin(new_admin)` stores a pending admin in
+  persistent storage (`PendingAdmin`, TTL extended) and emits
+  `admin_transfer_started(current_admin, new_admin)`; `accept_admin()` requires
+  the pending admin's signature, swaps `Admin`, clears the pending entry and
+  emits `admin_transferred(old_admin, new_admin)`. Only the current admin can
+  start a transfer, a second start overwrites the pending value, the old admin
+  keeps its powers until accept, and a call with nothing pending fails with the
+  new `NoPendingAdmin` (20) error. Documented in the contract reference,
+  `SECURITY.md` and the admin key operations runbook.
 - Admin-gated `set_oracle(new_oracle)` rotates the oracle (CI relay) key. It
   emits `oracle_changed(old_oracle, new_oracle)`, bumps the instance TTL and
   leaves existing cycles, balances and sweep state untouched; the old oracle's

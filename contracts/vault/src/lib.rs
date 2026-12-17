@@ -111,6 +111,55 @@ impl SplitStreamVault {
         Ok(())
     }
 
+    /// Start a two-step admin handover. Admin-gated: stores `new_admin` as the
+    /// pending admin in persistent storage (TTL extended) and emits
+    /// `admin_transfer_started(current_admin, new_admin)`.
+    ///
+    /// The current admin keeps all powers until `accept_admin` is called by
+    /// the pending admin. A second `transfer_admin` overwrites the pending
+    /// value and restarts its TTL.
+    pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        storage::set_pending_admin(&env, &new_admin);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, EVENT_ADMIN_TRANSFER_STARTED),
+                admin,
+                new_admin,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
+    /// Complete a pending admin handover. Requires the pending admin's
+    /// signature, swaps `Admin`, clears the pending entry and emits
+    /// `admin_transferred(old_admin, new_admin)`. Fails with `NoPendingAdmin`
+    /// when `transfer_admin` has not been called (or the entry expired).
+    pub fn accept_admin(env: Env) -> Result<(), SplitStreamError> {
+        let pending = storage::get_pending_admin(&env).ok_or(SplitStreamError::NoPendingAdmin)?;
+        pending.require_auth();
+        storage::bump_instance(&env);
+
+        let old_admin = storage::get_admin(&env)?;
+        storage::set_admin(&env, &pending);
+        storage::clear_pending_admin(&env);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, EVENT_ADMIN_TRANSFERRED),
+                old_admin,
+                pending,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
     /// Deposit pooled funds into the vault from `from` via the token contract.
     pub fn deposit(env: Env, from: Address, amount: i128) -> Result<(), SplitStreamError> {
         let token = storage::get_token(&env)?;

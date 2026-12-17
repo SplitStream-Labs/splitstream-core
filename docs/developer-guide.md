@@ -90,10 +90,12 @@ verify them with `--help` against your pinned `stellar-cli`.
 
 `initialize` requires the admin's authorization, so the source account must be
 the admin identity. Two separate addresses are expected: `--admin` (maintainer
-key, gates disputes, splits, vesting and sweeps) and `--oracle` (the CI relay
-key, gates root posting and automated distributions). Neither can be changed
-afterward, so get both right the first time. `initialize` is one-shot:
-a second call fails with `AlreadyInitialized`.
+key, gates disputes, splits, vesting, oracle rotation, admin handover and
+sweeps) and `--oracle` (the CI relay key, gates root posting and automated
+distributions). The oracle can be rotated by the admin with `set_oracle`, and
+the admin role is handed over with the two-step `transfer_admin` /
+`accept_admin` flow; the settlement token cannot be changed. `initialize` is
+one-shot: a second call fails with `AlreadyInitialized`.
 
 Each deployment holds one SEP-41 token, chosen at `initialize`; a second vault
 can point at a different token.

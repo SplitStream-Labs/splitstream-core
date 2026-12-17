@@ -1060,6 +1060,198 @@ mod auth {
         client.distribute_fixed(&1_000);
         assert_eq!(client.get_balance(&admin), 1_000);
     }
+
+    #[test]
+    fn admin_handover_is_two_step_and_auth_scoped() {
+        let (env, client, admin, oracle) = auth_env();
+        let contract_id = client.address.clone();
+        let new_admin = Address::generate(&env);
+
+        // Oracle cannot start a transfer.
+        let args: Vec<Val> = (new_admin.clone(),).into_val(&env);
+        mock_one(&env, &contract_id, &oracle, "transfer_admin", args.clone());
+        assert!(client.try_transfer_admin(&new_admin).is_err());
+
+        // Current admin starts the transfer.
+        mock_one(&env, &contract_id, &admin, "transfer_admin", args);
+        client.transfer_admin(&new_admin);
+
+        // The pending admin cannot start a transfer: only the current admin can.
+        let other = Address::generate(&env);
+        let other_args: Vec<Val> = (other.clone(),).into_val(&env);
+        mock_one(
+            &env,
+            &contract_id,
+            &new_admin,
+            "transfer_admin",
+            other_args,
+        );
+        assert!(client.try_transfer_admin(&other).is_err());
+
+        // Old admin still has powers until the accept call.
+        let shares = vec![&env, (admin.clone(), 10_000_u32)];
+        mock_one(
+            &env,
+            &contract_id,
+            &admin,
+            "configure_fixed_shares",
+            (shares.clone(),).into_val(&env),
+        );
+        client.configure_fixed_shares(&shares);
+
+        // accept_admin requires the pending admin's signature, not the old
+        // admin's.
+        mock_one(&env, &contract_id, &admin, "accept_admin", vec![&env]);
+        assert!(client.try_accept_admin().is_err());
+
+        mock_one(&env, &contract_id, &new_admin, "accept_admin", vec![&env]);
+        client.accept_admin();
+
+        // Pending entry is cleared: a second accept fails before any auth.
+        assert_eq!(
+            client.try_accept_admin(),
+            Err(Ok(SplitStreamError::NoPendingAdmin))
+        );
+
+        // Old admin lost its powers; the new admin has them.
+        mock_one(
+            &env,
+            &contract_id,
+            &admin,
+            "configure_fixed_shares",
+            (shares.clone(),).into_val(&env),
+        );
+        assert!(client.try_configure_fixed_shares(&shares).is_err());
+        mock_one(
+            &env,
+            &contract_id,
+            &new_admin,
+            "configure_fixed_shares",
+            (shares.clone(),).into_val(&env),
+        );
+        client.configure_fixed_shares(&shares);
+    }
+}
+
+mod admin_transfer {
+    use super::*;
+    use crate::storage::PERSISTENT_TTL_LEDGERS;
+    use crate::types::{EVENT_ADMIN_TRANSFER_STARTED, EVENT_ADMIN_TRANSFERRED};
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    #[test]
+    fn transfer_admin_emits_event_and_accept_swaps_admin() {
+        let t = setup();
+        let client = t.client();
+        let new_admin = Address::generate(&t.env);
+        t.env.ledger().set_timestamp(1_000_000);
+
+        client.transfer_admin(&new_admin);
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_ADMIN_TRANSFER_STARTED),
+                        t.admin.clone(),
+                        new_admin.clone(),
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+
+        // Pending admin is persistent and its TTL is extended.
+        let pending_ttl = t.env.as_contract(&t.contract_id, || {
+            t.env
+                .storage()
+                .persistent()
+                .get_ttl(&crate::storage::DataKey::PendingAdmin)
+        });
+        assert!(pending_ttl >= PERSISTENT_TTL_LEDGERS);
+        let stored_pending = t.env.as_contract(&t.contract_id, || {
+            crate::storage::get_pending_admin(&t.env)
+        });
+        assert_eq!(stored_pending, Some(new_admin.clone()));
+
+        // Old admin keeps its powers until accept.
+        t.env.ledger().set_timestamp(1_000_010);
+        client.request_sweep(&t.oracle, &500);
+        assert_eq!(client.get_sweep_request().unwrap().to, t.oracle);
+
+        // The pending admin survives a substantial ledger jump.
+        t.env.ledger().set_sequence_number(100_000);
+        t.env.ledger().set_timestamp(1_000_010 + 100_000);
+        client.accept_admin();
+
+        assert_eq!(
+            t.env.events().all().filter_by_contract(&t.contract_id),
+            vec![
+                &t.env,
+                (
+                    t.contract_id.clone(),
+                    (
+                        Symbol::new(&t.env, EVENT_ADMIN_TRANSFERRED),
+                        t.admin.clone(),
+                        new_admin.clone(),
+                    )
+                        .into_val(&t.env),
+                    ().into_val(&t.env),
+                )
+            ]
+        );
+
+        let stored_admin =
+            t.env
+                .as_contract(&t.contract_id, || crate::storage::get_admin(&t.env).unwrap());
+        assert_eq!(stored_admin, new_admin);
+        let stored_pending_after = t.env.as_contract(&t.contract_id, || {
+            crate::storage::get_pending_admin(&t.env)
+        });
+        assert_eq!(stored_pending_after, None);
+    }
+
+    #[test]
+    fn second_transfer_overwrites_pending_admin() {
+        let t = setup();
+        let client = t.client();
+        let first = Address::generate(&t.env);
+        let second = Address::generate(&t.env);
+
+        client.transfer_admin(&first);
+        client.transfer_admin(&second);
+
+        let stored = t
+            .env
+            .as_contract(&t.contract_id, || {
+                crate::storage::get_pending_admin(&t.env)
+            })
+            .unwrap();
+        assert_eq!(stored, second);
+
+        client.accept_admin();
+        let stored_admin =
+            t.env
+                .as_contract(&t.contract_id, || crate::storage::get_admin(&t.env).unwrap());
+        assert_eq!(stored_admin, second);
+        assert_eq!(
+            t.client().try_accept_admin(),
+            Err(Ok(SplitStreamError::NoPendingAdmin))
+        );
+    }
+
+    #[test]
+    fn accept_admin_without_pending_fails() {
+        let t = setup();
+        assert_eq!(
+            t.client().try_accept_admin(),
+            Err(Ok(SplitStreamError::NoPendingAdmin))
+        );
+    }
 }
 
 mod oracle_rotation {
@@ -1264,6 +1456,12 @@ mod cycle_root_and_ttl {
         client.credit_claim(&contributor, &8, &100, proof);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+
+        let handover = Address::generate(&t.env);
+        client.transfer_admin(&handover);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.accept_admin();
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
     }
 }

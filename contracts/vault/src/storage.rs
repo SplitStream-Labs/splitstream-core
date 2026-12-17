@@ -3,10 +3,11 @@
 //! Storage layout:
 //! - `Admin`, `Oracle`, `Token` live in **instance** storage and are small and
 //!   always-needed; their TTL is bumped on every admin-gated call.
-//! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting` and
-//!   `SweepRequest` live in **persistent** storage and have their TTL extended
-//!   on every write — a missing `extend_ttl` here is a classic Soroban bug
-//!   (the entry expires and the accounting silently vanishes).
+//! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting`,
+//!   `SweepRequest` and `PendingAdmin` live in **persistent** storage and have
+//!   their TTL extended on every write — a missing `extend_ttl` here is a
+//!   classic Soroban bug (the entry expires and the accounting silently
+//!   vanishes).
 //!
 //! `SweepRequest` is persistent rather than temporary (the storage-design
 //! sketch put it in temporary storage) because temporary entries have a
@@ -47,6 +48,8 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
+    /// Pending admin in a two-step handover — persistent storage.
+    PendingAdmin,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -84,6 +87,26 @@ pub fn get_admin(env: &Env) -> Result<Address, SplitStreamError> {
 
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&DataKey::Admin, admin);
+}
+
+/// Pending admin proposed by `transfer_admin`, if any.
+pub fn get_pending_admin(env: &Env) -> Option<Address> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, Address>(&DataKey::PendingAdmin)
+}
+
+/// Store the pending admin and extend its persistent TTL. A later
+/// `transfer_admin` overwrites the same entry.
+pub fn set_pending_admin(env: &Env, admin: &Address) {
+    let key = DataKey::PendingAdmin;
+    env.storage().persistent().set(&key, admin);
+    bump_persistent(env, &key);
+}
+
+/// Clear the pending admin entry after `accept_admin` completes.
+pub fn clear_pending_admin(env: &Env) {
+    env.storage().persistent().remove(&DataKey::PendingAdmin);
 }
 
 pub fn get_oracle(env: &Env) -> Result<Address, SplitStreamError> {

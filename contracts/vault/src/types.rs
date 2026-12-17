@@ -83,6 +83,8 @@ pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
 pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
+pub const EVENT_ADMIN_TRANSFER_STARTED: &str = "admin_transfer_started";
+pub const EVENT_ADMIN_TRANSFERRED: &str = "admin_transferred";
 
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]
