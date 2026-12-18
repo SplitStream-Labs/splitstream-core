@@ -47,7 +47,10 @@ sha256(contributor.to_xdr(env) ++ amount.to_xdr(env))
 
 Proofs use the sorted-pair convention (each pair is hashed in ascending byte
 order), so left/right order never matters. Any change here breaks on-chain
-verification — treat it as a breaking protocol change.
+verification — treat it as a breaking protocol change. See
+[docs/protocol-mechanics.md](docs/protocol-mechanics.md#building-a-proof-from-a-payout-manifest)
+for a worked four-leaf example showing every hash and the final root, the XDR
+encoding details, and a reference snippet that reproduces the contract's bytes.
 
 ## Workflow action pinning
 
@@ -64,6 +67,47 @@ no workflow warnings.
 - Conventional commits: `type(scope): description`, e.g.
   `feat(vault): add merkle proof verification`.
 - Push after every commit — never batch.
+
+## Changelog format
+
+`CHANGELOG.md` follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
+and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The rules:
+
+- Keep `## [Unreleased]` at the top. Add every user-visible change (contract
+  behaviour, ABI, scripts, workflows, docs) as a bullet there in the same PR
+  that makes it.
+- Use the Keep a Changelog headings, in this order: `Added`, `Changed`,
+  `Deprecated`, `Removed`, `Fixed`, `Security`.
+- Match the existing bullet style: a short bold summary sentence, then the
+  detail (what changed, the error/event/constant name, and what a developer
+  must do, if anything).
+- Released sections are immutable. Never rewrite, reorder or delete entries
+  under a version that already has a date; corrections and follow-ups go under
+  `[Unreleased]`.
+- On release, rename `## [Unreleased]` to `## [x.y.z] - YYYY-MM-DD`, add the
+  new `[x.y.z]` compare link at the bottom, and leave a fresh empty
+  `## [Unreleased]` section.
+
+## Release checklist
+
+- [ ] Every change since the last tag is listed under `[Unreleased]` in
+      [CHANGELOG.md](CHANGELOG.md), following the
+      [changelog format](#changelog-format).
+- [ ] Rename `## [Unreleased]` to `## [x.y.z] - YYYY-MM-DD`, add the
+      `[x.y.z]` compare link at the bottom, and restore an empty
+      `## [Unreleased]` section.
+- [ ] `cargo check --all-targets`, `cargo test --all-targets`,
+      `cargo clippy --all-targets -- -D warnings` and
+      `stellar contract build --package splitstream-vault` pass.
+- [ ] `python3 scripts/malware_scan.py` reports 0 errors, files changed since
+      the previous release tag pass
+      `python3 scripts/malware_scan.py --changed <previous-tag> --strict`, and
+      `python3 scripts/check_error_docs.py` passes.
+- [ ] Tag `vX.Y.Z`; `.github/workflows/release.yml` reproduces the wasm,
+      attests provenance and publishes the artifact and its SHA-256.
+- [ ] Update the deployed address tables in the README and the contract
+      reference.
 
 ## Malware scan allowlist
 

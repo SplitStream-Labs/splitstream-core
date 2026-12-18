@@ -41,6 +41,15 @@ process above.
 If the contract instance TTL lapses, recover it before any other call. See
 [recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
 
+## Failure modes
+
+What the vault does when the oracle stops posting, the admin key is lost, the
+token pauses transfers or blacklists an address, an instance or persistent TTL
+lapses, or RPC is unavailable is summarised in the
+[what happens when table](docs/for-maintainers.md#what-happens-when), with the
+user-visible effect and the recovery action for each — including the cases
+where no recovery exists in this release.
+
 ## Audit status
 
 SplitStreamVault has **not** undergone an independent third-party security
@@ -73,7 +82,9 @@ boundaries:
   but bounded by the 24h window and one-replacement rule).
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
-  challengeable by the admin for 24h before any claim can extract funds.
+  challengeable by the admin for 24h before any claim can extract funds. See
+  the [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook)
+  for custody, rotation and incident response.
 - **Contributors** — can only claim what they can prove against the stored
   root, once per cycle, and can only withdraw their own credited balance.
 
@@ -121,14 +132,15 @@ boundaries:
 | 8 | Sweep never strands a claim | `sweep.rs::execute_sweep` | `solvency::credited_balances_are_reserved_against_sweeps`, `vesting_liability_is_reserved_against_sweeps` | Tested |
 | 9 | No over-payment per cycle | `claims.rs::credit_claim` | `solvency::claims_are_capped_at_the_posted_cycle_total` | Tested |
 | 10 | Integer basis-point math, no unbounded loops | `fixed_split.rs::internal_distribute_fixed` | `fixed_vesting_sweep::distribute_fixed_credits_basis_point_shares` | Tested |
-| 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #159/#160 (TTL exercise) | Gap |
+| 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #86 (long-idle TTL test) | Gap |
 
 ## Known considerations
 
 - `distribute_fixed` is oracle-gated only (the SDK has no caller-introspection
   API); see the README design-decisions section. The oracle is an operational
   trust anchor — its key should be held by the CI system with appropriate
-  controls.
+  controls. Custody, rotation and leak response are in the
+  [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook).
 - Vesting rewards are paid directly from the vault's token balance rather than
   credited to a pull-payment balance, so a vesting claim relies on the vault
   holding the funds. `get_available_funds` and `get_vesting_reserved` expose the

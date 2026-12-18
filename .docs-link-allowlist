@@ -1,0 +1,8 @@
+# Documentation site link-check allowlist.
+#
+# Format: <source-html-relative-to-site> <target>  # reason
+# Every entry needs a reason after '#'. Keep entries specific: prefer naming
+# the exact HTML page so a new broken link elsewhere is not hidden. Use '*'
+# as the source only when the same target is intentionally allowed from every
+# page. This list is consumed by scripts/check_docs_links.py.
+actions/how-it-works/index.html ../contracts/vault/  # splitstream-actions docs link to its sibling repo path; upstream file, not editable from splitstream-core (tracked in splitstream-actions)
