@@ -74,6 +74,9 @@ jobs:
       - name: Install docs dependencies
         run: pip install -r requirements-docs.txt
 
+      - name: Run assemble_docs tests
+        run: python3 -m unittest discover -s scripts
+
       - name: Assemble combined docs
         run: |
           python scripts/assemble_docs.py \
