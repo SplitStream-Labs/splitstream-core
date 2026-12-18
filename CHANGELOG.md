@@ -101,6 +101,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Issue templates, a PR template with the vault non-negotiables checklist,
   `CODEOWNERS` for protocol-critical files, and Dependabot configuration.
 - `rust-toolchain.toml` and `.editorconfig`; `CHANGELOG.md`.
+- Repository malware scanner and workflow: `scripts/malware_scan.py` is a
+  dependency-free Python scanner run by `.github/workflows/malware-scan.yml`
+  on push, pull request (changed files against the base branch) and a weekly
+  schedule. It looks for committed binaries, invisible/bidirectional Unicode
+  controls, encoded payloads, downloads piped into a shell, eval on decoded
+  data, install hooks and `build.rs` network access, Python import hijacks,
+  untrusted GitHub event data in workflow `run:` blocks (error) and actions not
+  pinned to a full commit SHA (warning), and uploads `malware-report.json` as
+  the `malware-report` artifact. Developers should run
+  `python3 scripts/malware_scan.py` locally before opening a PR (`--strict`
+  makes warnings fail; the workflow fails on errors only), and add reviewed
+  exceptions to `.malware-scan-allowlist` as `path:rule # reason` — never
+  directories, and always explain the reason in the PR. See
+  `docs/security-scanning.md`.
 
 ### Changed
 

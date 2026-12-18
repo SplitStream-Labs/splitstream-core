@@ -374,9 +374,10 @@ prove against the new manifest. Proofs built for the old root fail with
 
 **The permanent lock.** The first successful `credit_claim` sets
 `claims_started = true`. From that moment `challenge_and_replace_root` is
-rejected with `ClaimsAlreadyStarted` — permanently, even if the 24 hours have
-not elapsed. One contributor claiming is enough to finalize the root for
-everyone.
+rejected with `ClaimsAlreadyStarted` — permanently. The check runs before the
+window check, so once any claim has succeeded the admin sees
+`ClaimsAlreadyStarted` rather than `ChallengeWindowClosed`. One contributor
+claiming is enough to finalize the root for everyone.
 
 **Views: `is_claims_open(cycle_id)` returns the same boolean `credit_claim`
 enforces, and `get_challenge_deadline(cycle_id)` returns
