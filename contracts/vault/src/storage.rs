@@ -48,6 +48,10 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
+    /// Schema version of this deployment — instance storage.
+    SchemaVersion,
+    /// True once a cycle has been retired — persistent storage.
+    CycleRetired(u64),
     /// Configured sweep timelock in seconds — instance storage.
     SweepTimelock,
 }
@@ -71,6 +75,22 @@ pub fn bump_persistent(env: &Env, key: &DataKey) {
     env.storage()
         .persistent()
         .extend_ttl(key, PERSISTENT_TTL_LEDGERS, PERSISTENT_TTL_LEDGERS);
+}
+
+/// Current storage schema version written by `initialize`.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+pub fn get_schema_version(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get::<DataKey, u32>(&DataKey::SchemaVersion)
+        .unwrap_or(0)
+}
+
+pub fn set_schema_version(env: &Env, version: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::SchemaVersion, &version);
 }
 
 /// True once `initialize` has stored the admin.
@@ -338,4 +358,23 @@ pub fn clear_sweep_request(env: &Env) -> Option<SweepRequestData> {
         env.storage().persistent().remove(&key);
     }
     existing
+}
+
+/// True when a cycle has been retired. Missing entry means not retired.
+pub fn is_cycle_retired(env: &Env, cycle_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DataKey::CycleRetired(cycle_id))
+}
+
+/// Mark a cycle retired and extend its TTL.
+pub fn set_cycle_retired(env: &Env, cycle_id: u64) {
+    let key = DataKey::CycleRetired(cycle_id);
+    env.storage().persistent().set(&key, &true);
+    bump_persistent(env, &key);
+}
+
+/// True when a pending sweep request exists (false on uninitialized storage).
+pub fn has_sweep_request(env: &Env) -> bool {
+    env.storage().persistent().has(&DataKey::SweepRequest)
 }

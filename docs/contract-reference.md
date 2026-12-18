@@ -27,6 +27,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `execute_sweep` | admin | — | Transfers the requested amount to the destination and clears the request. Rejects an early call with `SweepNotReady` (elapsed below the request's captured timelock), and any amount above the vault's free funds (balance minus credited balances and vesting liability) with `InsufficientFreeFunds`. Bumps instance TTL. | `sweep_executed(to, amount)` |
 | `cancel_sweep` | admin | — | Clears any pending request. Idempotent: no error and no event when nothing is pending. When a request existed, emits `sweep_cancelled(to, amount)` only after the request has been cleared. Bumps instance TTL. | `sweep_cancelled(to, amount)`; only when a request existed |
 | `set_sweep_timelock` | admin | `secs: u64` | Updates the sweep timelock. Rejects `secs < MIN_SWEEP_TIMELOCK_SECS` (86 400s = 24h) with `SweepTimelockTooShort`. Only requests made after the change use the new value; a pending request keeps the timelock captured at request time, so lowering the setting never shortens its remaining wait. Bumps instance TTL. | `sweep_timelock_changed(old, new)` |
+| `migrate` | admin | — | Idempotent schema migration from the stored `SchemaVersion` to `CURRENT_SCHEMA_VERSION` (1). Rejects a newer stored version with `UnsupportedSchemaVersion` (22). Bumps instance TTL. | `schema_migrated(from, to)` when a step runs |
+| `retire_cycle` | admin | `cycle_id: u64` | Retires an unclaimed cycle after `RETIREMENT_GRACE_SECS` (30 days) from `posted_at`. Rejects claims or a late retry with `CycleRetired` (23), and a cycle whose claims started with `ClaimsAlreadyStarted` (16). Does not change balances or totals. Bumps instance TTL. | `cycle_retired(cycle_id)` |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
 | `get_cycle_info` | none | `cycle_id: u64` → `Option<CycleInfo>` | `root`, `total_amount`, `posted_at`, `claims_started`, `replaced`. | — |
 | `get_cycle_root` | none | `cycle_id: u64` → `Option<BytesN<32>>` | Stored Merkle root, or `None` when unposted. Matches `get_cycle_info().root` before and after replacement. | — |
@@ -39,6 +41,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
+| `get_available_funds_breakdown` | none | — → `AvailableFundsBreakdown` | Struct with `on_hand`, `credited`, `reserved` and `available` (= max(0, on_hand - credited - reserved)); all arithmetic saturates. | — |
+| `has_sweep_pending` | none | — → `bool` | True while a sweep request is pending; false after execute/cancel or before initialize. | — |
 | `get_liabilities` | none | — → `Liabilities` | One-call liability snapshot: `credited_total`, `vesting_reserved`, and `total`, the saturating sum of the two. Matches `get_total_credited()` and `get_vesting_reserved()` without straddling two calls. Read-only: no writes and no TTL bump. | — |
 
 ## Authorization
@@ -218,6 +222,9 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 19 | `CycleTotalExceeded` | Claims for this cycle would exceed the posted `total_amount`. |
 | 20 | `SweepTimelockTooShort` | `set_sweep_timelock` was given a value below the 24h floor. |
 | 21 | `TooManyFixedShares` | `configure_fixed_shares` was given more than `MAX_FIXED_SHARES` (32) recipients. |
+| 22 | `UnsupportedSchemaVersion` | Stored schema version is newer than this contract supports. | Do not downgrade the contract; use the matching wasm. |
+| 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. |
+| 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -285,13 +292,14 @@ pub enum DataKey {
     FixedShares,                  // persistent
     Vesting(Address),             // persistent
     SweepRequest,                 // persistent
+    SchemaVersion,                // instance
+    CycleRetired(u64),            // persistent
     SweepTimelock,                // instance
 }
 ```
 
-**Instance** — `Admin`, `Oracle`, `Token`, `SweepTimelock`, `CreditedTotal`,
-`VestingReserved`. Small, always needed, and read by nearly every call. Bumped
-to `INSTANCE_TTL_LEDGERS = 6_311_520` (~1 year at 5s ledgers) via
+**Instance** — `Admin`, `Oracle`, `Token`, `CreditedTotal`, `VestingReserved`, `SchemaVersion`, `SweepTimelock`. Small, always needed, and read by nearly every call. Bumped to
+`INSTANCE_TTL_LEDGERS = 6_311_520` (~1 year at 5s ledgers) via
 `storage::bump_instance`, from every state-changing function.
 
 **Persistent** — everything else. Each write extends the entry to
@@ -343,6 +351,9 @@ TTL additions:
 | 19 | `CycleTotalExceeded` | Claims exceed the cycle's `total_amount`. | Challenge the root inside the window or post a new cycle. | Maintainer |
 | 20 | `SweepTimelockTooShort` | `set_sweep_timelock` value is below `MIN_SWEEP_TIMELOCK_SECS = 86_400`. | Use at least 86 400 seconds (24h). | Maintainer |
 | 21 | `TooManyFixedShares` | `configure_fixed_shares` got more than `MAX_FIXED_SHARES = 32` recipients. | Trim the share list to at most 32 entries. | Maintainer |
+| 22 | `UnsupportedSchemaVersion` | Stored schema version is newer than this contract supports. | Do not downgrade; use the matching wasm. | Maintainer |
+| 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. | Client |
+| 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. | Client |
 
 The script `scripts/check_error_docs.py` checks this table covers every variant
 and discriminant in `contracts/vault/src/errors.rs`.
@@ -357,6 +368,8 @@ and discriminant in `contracts/vault/src/errors.rs`.
 | `CreditedTotal` | instance | balance writes in `storage.rs` | `INSTANCE_TTL_LEDGERS` |
 | `VestingReserved` | instance | `create_vesting`, `claim_vested` | `INSTANCE_TTL_LEDGERS` |
 | `SweepTimelock` | instance | `set_sweep_timelock` | `INSTANCE_TTL_LEDGERS` |
+| `SchemaVersion` | instance | `migrate` | `INSTANCE_TTL_LEDGERS` |
+| `CycleRetired(u64)` | persistent | `retire_cycle` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleData(u64)` | persistent | `post_cycle_root`, `challenge_and_replace_root`, `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleClaimed(u64, Address)` | persistent | `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
 | `CycleClaimedTotal(u64)` | persistent | `credit_claim` | `PERSISTENT_TTL_LEDGERS` |
