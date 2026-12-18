@@ -1,7 +1,8 @@
 //! Typed storage access for `SplitStreamVault`.
 //!
 //! Storage layout:
-//! - `Admin`, `Oracle`, `Token` live in **instance** storage and are small and
+//! - `Admin`, `Oracle`, `Token`, `SweepTimelock`, `CreditedTotal` and
+//!   `VestingReserved` live in **instance** storage and are small and
 //!   always-needed; their TTL is bumped on every admin-gated call.
 //! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting` and
 //!   `SweepRequest` live in **persistent** storage and have their TTL extended
@@ -49,6 +50,8 @@ pub enum DataKey {
     SweepRequest,
     /// Minimum deposit in token units — instance storage (default 0).
     MinDeposit,
+    /// Configured sweep timelock in seconds — instance storage.
+    SweepTimelock,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -322,13 +325,30 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
     bump_persistent(env, &DataKey::SweepRequest);
 }
 
-/// Clear any pending sweep request; returns true if one existed.
-pub fn clear_sweep_request(env: &Env) -> bool {
+/// Configured sweep timelock in seconds. Defaults to `SWEEP_TIMELOCK_SECS`
+/// (72 hours) when never set, so existing deployments keep the old lock and a
+/// fresh deployment starts at the documented 72-hour default.
+pub fn get_sweep_timelock(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get::<DataKey, u64>(&DataKey::SweepTimelock)
+        .unwrap_or(crate::sweep::SWEEP_TIMELOCK_SECS)
+}
+
+/// Store the configured sweep timelock in instance storage.
+pub fn set_sweep_timelock(env: &Env, secs: u64) {
+    env.storage().instance().set(&DataKey::SweepTimelock, &secs);
+}
+
+/// Remove any pending sweep request, returning it if one existed.
+pub fn clear_sweep_request(env: &Env) -> Option<SweepRequestData> {
     let key = DataKey::SweepRequest;
-    if env.storage().persistent().has(&key) {
+    let existing = env
+        .storage()
+        .persistent()
+        .get::<DataKey, SweepRequestData>(&key);
+    if existing.is_some() {
         env.storage().persistent().remove(&key);
-        true
-    } else {
-        false
     }
+    existing
 }
