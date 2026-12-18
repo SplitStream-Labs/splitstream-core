@@ -7,8 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `configure_fixed_shares` now rejects duplicate recipients with
+  `DuplicateRecipient` (20) instead of splitting one address across entries.
+- `cycle_posted` now carries `posted_at` in its data payload; the topic tuple
+  (`cycle_posted`, `cycle_id`, `root`, `total_amount`) is unchanged.
+
 ### Security
 
+- **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans
+  the checkout for committed binaries, trojan-source Unicode controls, hidden
+  base64/hex payloads, pipe-to-shell downloads, `eval` on decoded data,
+  build-script network access, Python import hijacks, unpinned workflow actions
+  and miner artifacts. `.github/workflows/malware-scan.yml` runs it on push, on
+  pull requests (`--changed` against the base branch, with a
+  `malware-report` JSON artifact), weekly on `main`, and on manual dispatch;
+  rule classes and limits are documented in `docs/security-scanning.md`.
+  Developers must run
+  `python3 scripts/malware_scan.py --changed origin/main --strict` (or a full
+  `--strict` scan) before pushing and fix any finding in their changed files
+  rather than silencing it. A reviewed false positive is allowed only via a
+  `path:rule # reason` line in `.malware-scan-allowlist`, with the reason
+  explained in the PR; never allowlist a directory and keep the file empty
+  unless an entry was genuinely reviewed.
 - **Sweeps are capped at free funds.** `execute_sweep` now rejects any amount
   above `balance(vault) - CreditedTotal - VestingReserved` with the new
   `InsufficientFreeFunds` (18) error. Previously a 72-hour timelock only delayed
@@ -63,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Liability ledger: `CreditedTotal` and `VestingReserved` in instance storage,
   maintained transactionally with every balance write, plus the read-only views
   `get_total_credited`, `get_vesting_reserved` and `get_available_funds`.
+- One-call liability view: `get_liabilities()` returns a `Liabilities` struct
+  with `credited_total`, `vesting_reserved` and their saturating `total`,
+  matching `get_total_credited()` and `get_vesting_reserved()` in a single
+  read-only call with no TTL bump.
 - Three solvency regression tests (`test::solvency`) and a vesting-recreation
   guard test; the suite is now 40 tests.
 

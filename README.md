@@ -113,7 +113,9 @@ stellar contract build --package splitstream-vault
 
 CI (`.github/workflows/ci.yml`) runs `cargo check`, `cargo test`,
 `cargo clippy -D warnings`, and `stellar contract build` on every push and PR
-to `main`. A second workflow (`.github/workflows/malware-scan.yml`) runs
+to `main`, plus a `python script tests` job
+(`python3 -m unittest discover -s scripts -v`). A second workflow
+(`.github/workflows/malware-scan.yml`) runs
 `python3 scripts/malware_scan.py` on every push, on every PR, and weekly on
 `main`; see [SECURITY.md](./SECURITY.md#repository-malware-scan).
 
@@ -157,10 +159,13 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `get_sweep_timelock()` | — | Configured sweep timelock in seconds (72h default). |
 | `get_metadata()` | — | Compile-time contract identity: `name` (`"SplitStreamVault"`), `version` (semantic version, shared with `get_version()`), `author`. No storage, no TTL bump. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
+| `get_liabilities()` | — | Both liabilities and their saturating `total` in one read-only call. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
-documents every parameter, event, and error discriminant.
+documents every parameter, event, and error discriminant, including the
+[authorization table](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/#authorization)
+with the required signer for every function.
 
 ## Deployed — Testnet
 
@@ -200,8 +205,15 @@ contracts/vault/src/
 
 docs/              # this repo's documentation (merged into the unified site)
 docs-hub/          # landing page + cross-repo architecture page for the site
-scripts/           # assemble_docs.py — merges the three repos' docs for MkDocs
+scripts/
+├── assemble_docs.py    # merges the three repos' docs for the unified MkDocs site
+├── check_error_docs.py # checks the error table covers every SplitStreamError variant
+├── malware_scan.py     # scans the checkout for malware and supply-chain tampering
+└── testnet_snapshot.sh # creates a Testnet rehearsal vault state and prints a JSON summary
 ```
+
+See the [developer guide](docs/developer-guide.md#repository-scripts) for each
+script's usage, expected output, and which CI workflow runs it.
 
 ## Design decisions & known deviations
 
