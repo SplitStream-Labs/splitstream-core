@@ -25,6 +25,10 @@ pub(crate) fn credit_claim(
     // and `Token` live there, and a lapsed instance bricks every entry point.
     storage::bump_instance(env);
 
+    if storage::is_cycle_retired(env, cycle_id) {
+        return Err(SplitStreamError::CycleRetired);
+    }
+
     let mut cycle =
         storage::get_cycle_info(env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
 

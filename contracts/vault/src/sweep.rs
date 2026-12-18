@@ -1,6 +1,8 @@
 //! Admin-initiated sweep of pooled funds to a destination, protected by a
-//! 72-hour timelock measured in ledger timestamp seconds (not sequence
-//! numbers) so a compromised admin key cannot instantly drain the pool.
+//! timelock measured in ledger timestamp seconds (not sequence numbers) so a
+//! compromised admin key cannot instantly drain the pool. The timelock
+//! defaults to 72 hours and is configurable by the admin down to a 24-hour
+//! floor; each request captures the value in force when it was made.
 
 use soroban_sdk::{Address, Env, MuxedAddress, Symbol};
 
@@ -8,13 +10,21 @@ use crate::errors::SplitStreamError;
 use crate::storage;
 use crate::types::{
     SweepRequestData, EVENT_SWEEP_CANCELLED, EVENT_SWEEP_EXECUTED, EVENT_SWEEP_REQUESTED,
+    EVENT_SWEEP_TIMELOCK_CHANGED,
 };
 
-/// Timelock before a sweep can be executed, in seconds (72 hours).
+/// Default timelock before a sweep can be executed, in seconds (72 hours).
+/// Also the value used for existing deployments that never called
+/// `set_sweep_timelock`.
 pub const SWEEP_TIMELOCK_SECS: u64 = 259_200;
+
+/// Minimum timelock `set_sweep_timelock` accepts, in seconds (24 hours).
+pub const MIN_SWEEP_TIMELOCK_SECS: u64 = 86_400;
 
 /// Register (or overwrite) a pending sweep request. Overwriting is allowed —
 /// admin-controlled — but the timelock restarts from the new request time.
+/// The configured timelock is captured into the request so a later change to
+/// the setting cannot shorten this request's remaining wait.
 pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
@@ -28,6 +38,7 @@ pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(),
         to: to.clone(),
         amount,
         requested_at: env.ledger().timestamp(),
+        timelock_secs: storage::get_sweep_timelock(env),
     };
     storage::set_sweep_request(env, &request);
 
@@ -38,7 +49,8 @@ pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(),
     Ok(())
 }
 
-/// Execute the pending sweep once the timelock has elapsed, then clear it.
+/// Execute the pending sweep once the request's captured timelock has
+/// elapsed, then clear it.
 pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
@@ -46,7 +58,11 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     let request = storage::get_sweep_request(env)?;
 
-    if env.ledger().timestamp() < request.ready_at() {
+    let elapsed = env
+        .ledger()
+        .timestamp()
+        .saturating_sub(request.requested_at);
+    if elapsed < request.timelock_secs {
         return Err(SplitStreamError::SweepNotReady);
     }
 
@@ -65,7 +81,7 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
 
     let to: MuxedAddress = (&request.to).into();
     token_client.transfer(&contract, &to, &request.amount);
-    storage::clear_sweep_request(env);
+    let _ = storage::clear_sweep_request(env);
 
     env.events().publish(
         (
@@ -78,16 +94,46 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
     Ok(())
 }
 
-/// Cancel any pending sweep request. Idempotent — no error when none is
-/// pending, and no event is emitted because no state changes.
+/// Update the sweep timelock (admin-gated). Values below the 24-hour floor
+/// are rejected with `SweepTimelockTooShort`. Only requests made after the
+/// change use the new value: a pending request keeps the timelock captured at
+/// request time, so lowering the setting never shortens its remaining wait.
+pub(crate) fn set_sweep_timelock(env: &Env, secs: u64) -> Result<(), SplitStreamError> {
+    let admin = storage::get_admin(env)?;
+    admin.require_auth();
+    storage::bump_instance(env);
+
+    if secs < MIN_SWEEP_TIMELOCK_SECS {
+        return Err(SplitStreamError::SweepTimelockTooShort);
+    }
+
+    let old = storage::get_sweep_timelock(env);
+    storage::set_sweep_timelock(env, secs);
+
+    env.events().publish(
+        (Symbol::new(env, EVENT_SWEEP_TIMELOCK_CHANGED), old, secs),
+        (),
+    );
+    Ok(())
+}
+
+/// Cancel any pending sweep request. Idempotent — no error and no event when
+/// none is pending. When a request existed, `sweep_cancelled(to, amount)` is
+/// emitted only after the request has been cleared from storage.
 pub(crate) fn cancel_sweep(env: &Env) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
     storage::bump_instance(env);
 
-    if storage::clear_sweep_request(env) {
-        env.events()
-            .publish((Symbol::new(env, EVENT_SWEEP_CANCELLED),), ());
+    if let Some(request) = storage::clear_sweep_request(env) {
+        env.events().publish(
+            (
+                Symbol::new(env, EVENT_SWEEP_CANCELLED),
+                request.to,
+                request.amount,
+            ),
+            (),
+        );
     }
     Ok(())
 }

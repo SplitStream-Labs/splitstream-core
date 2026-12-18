@@ -1,6 +1,6 @@
 //! Data types shared by the vault's storage and logic modules.
 
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, String};
 
 /// Challenge-window state for one payout cycle.
 ///
@@ -55,6 +55,10 @@ pub struct SweepRequestData {
     /// Ledger timestamp (seconds) the request was made; the timelock is
     /// measured from this instant.
     pub requested_at: u64,
+    /// Timelock captured from the configured value at request time.
+    /// `execute_sweep` enforces this snapshot so changing the configured
+    /// timelock can never shorten an already-pending request's wait.
+    pub timelock_secs: u64,
 }
 
 impl SweepRequestData {
@@ -82,34 +86,62 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
-pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
-pub const EVENT_ADMIN_TRANSFER_STARTED: &str = "admin_transfer_started";
-pub const EVENT_ADMIN_TRANSFERRED: &str = "admin_transferred";
+pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
 
-/// Semantic version of the deployed vault contract.
-///
-/// `major` increments on breaking ABI changes, `minor` on backwards-compatible
-/// ABI additions and `patch` on implementation fixes with no ABI change. The
-/// value must match the `version` field in `contracts/vault/Cargo.toml`; both
-/// are bumped together in the same commit on any ABI change (see the release
-/// checklist in `docs/for-maintainers.md`).
+/// Semantic version of this contract build, taken from `Cargo.toml` at
+/// compile time. `get_metadata().version` and `get_version()` share this
+/// value so clients cannot observe two different versions.
+pub const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Product name reported by `get_metadata()`.
+pub const METADATA_NAME: &str = "SplitStreamVault";
+/// Maintainer reported by `get_metadata()`.
+pub const METADATA_AUTHOR: &str = "SplitStream Labs";
+
+/// Compile-time contract identity returned by `get_metadata()`. No storage is
+/// read or written and the instance TTL is not bumped.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ContractVersion {
-    /// Breaking ABI changes.
-    pub major: u32,
-    /// Backwards-compatible ABI additions.
-    pub minor: u32,
-    /// Fixes with no ABI change.
-    pub patch: u32,
+pub struct ContractMetadata {
+    /// Product name; includes `SplitStreamVault`.
+    pub name: String,
+    /// Semantic version, matching `Cargo.toml` and `get_version()`.
+    pub version: String,
+    /// Maintainer of the contract.
+    pub author: String,
 }
 
-/// Compile-time contract version (`0.1.0`, matching `contracts/vault/Cargo.toml`).
-pub const CONTRACT_VERSION: ContractVersion = ContractVersion {
-    major: 0,
-    minor: 1,
-    patch: 0,
-};
+/// One-call liability snapshot for solvency monitoring.
+///
+/// `CreditedTotal` and `VestingReserved` are stored separately in instance
+/// storage; reading them through one invocation ensures the reported position
+/// cannot straddle two ledger states.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Liabilities {
+    /// Sum of every contributor's outstanding pull-payment balance.
+    pub credited_total: i128,
+    /// Amount still owed under vesting schedules (`sum(total - claimed)`).
+    pub vesting_reserved: i128,
+    /// Saturating sum of `credited_total` and `vesting_reserved`.
+    pub total: i128,
+}
+
+/// Breakdown behind `get_available_funds()`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AvailableFundsBreakdown {
+    /// Token balance the vault holds.
+    pub on_hand: i128,
+    /// Outstanding pull-payment balances (`CreditedTotal`).
+    pub credited: i128,
+    /// Outstanding vesting liability (`VestingReserved`).
+    pub reserved: i128,
+    /// `max(0, on_hand - credited - reserved)`.
+    pub available: i128,
+}
+
+/// Grace period after `posted_at` before an unclaimed cycle can be retired.
+pub const RETIREMENT_GRACE_SECS: u64 = 2_592_000; // 30 days
 
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]
