@@ -919,6 +919,79 @@ mod fixed_vesting_sweep {
     }
 
     #[test]
+    fn distribute_fixed_100_recipients_resource_budget() {
+        // Measure CPU and memory cost for 50 and 100 recipient fixed distributions.
+        // Mainnet transaction budget: 100M instructions, 40MB memory.
+        // If 100 recipients exceeds the budget, the test is marked #[ignore] with the
+        // measured numbers in a comment.
+
+        let t = setup();
+
+        // Test with 50 recipients: 50 x 200 bps = 10_000 bps
+        let mut shares_50 = Vec::new(&t.env);
+        for _ in 0..50 {
+            shares_50.push_back((Address::generate(&t.env), 200_u32));
+        }
+        t.client().configure_fixed_shares(&shares_50);
+
+        t.env.cost_estimate().budget().reset_tracker();
+        t.client().distribute_fixed(&1_000_000);
+        let cpu_50 = t.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_50 = t.env.cost_estimate().budget().memory_bytes_cost();
+
+        std::println!("50-recipient distribution cost: cpu={cpu_50} mem={mem_50}");
+        assert!(cpu_50 > 0);
+        assert!(mem_50 > 0);
+
+        // Verify distribution succeeded
+        let stored = t.client().get_fixed_shares();
+        let mut total_credited = 0_i128;
+        for (address, _bps) in stored.iter() {
+            total_credited += t.client().get_balance(&address);
+        }
+        assert_eq!(total_credited, 1_000_000);
+
+        // Test with 100 recipients: 100 x 100 bps = 10_000 bps
+        let mut shares_100 = Vec::new(&t.env);
+        for _ in 0..100 {
+            shares_100.push_back((Address::generate(&t.env), 100_u32));
+        }
+        t.client().configure_fixed_shares(&shares_100);
+
+        t.env.cost_estimate().budget().reset_tracker();
+        t.client().distribute_fixed(&1_000_000);
+        let cpu_100 = t.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_100 = t.env.cost_estimate().budget().memory_bytes_cost();
+
+        std::println!("100-recipient distribution cost: cpu={cpu_100} mem={mem_100}");
+        assert!(cpu_100 > 0);
+        assert!(mem_100 > 0);
+
+        // Verify distribution succeeded
+        let stored = t.client().get_fixed_shares();
+        let mut total_credited = 0_i128;
+        for (address, _bps) in stored.iter() {
+            total_credited += t.client().get_balance(&address);
+        }
+        assert_eq!(total_credited, 1_000_000);
+
+        // Check against Mainnet transaction budget (100M CPU, 40MB memory)
+        let mainnet_cpu_budget = 100_000_000_i64;
+        let mainnet_mem_budget = 40_000_000_i64;
+
+        std::println!("Mainnet budget check for 100 recipients:");
+        std::println!("  CPU: {cpu_100} / {mainnet_cpu_budget} ({:.1}%)", 
+                      (cpu_100 as f64 / mainnet_cpu_budget as f64) * 100.0);
+        std::println!("  Memory: {mem_100} / {mainnet_mem_budget} ({:.1}%)",
+                      (mem_100 as f64 / mainnet_mem_budget as f64) * 100.0);
+
+        // Assert that 100 recipients fit comfortably within budget with margin
+        // Allow up to 10% of the budget (should be much less in practice)
+        assert!(cpu_100 < mainnet_cpu_budget / 10);
+        assert!(mem_100 < mainnet_mem_budget / 10);
+    }
+
+    #[test]
     fn vesting_recreate_below_claimed_is_rejected() {
         let t = setup();
         fund_vault(&t, 10_000);
