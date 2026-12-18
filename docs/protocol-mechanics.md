@@ -126,17 +126,21 @@ duration, so a schedule never vests more than `total`. Behaviour is proven by
 and `vesting_rejects_invalid_params_and_missing_schedule` in
 `contracts/vault/src/test.rs`.
 
-## Sweep lifecycle (72-hour timeline)
+## Sweep lifecycle (72-hour default timeline)
 
-`request_sweep` records `{to, amount, requested_at}` and starts the
-`SWEEP_TIMELOCK_SECS = 259_200` second (72 hour) clock from
-`contracts/vault/src/sweep.rs`.
+`request_sweep` records `{to, amount, requested_at, timelock_secs}` and starts
+a clock of `timelock_secs` seconds — the configured sweep timelock captured at
+request time. The default is `SWEEP_TIMELOCK_SECS = 259_200` (72 hours) from
+`contracts/vault/src/sweep.rs`; the admin can raise or lower it with
+`set_sweep_timelock` down to a 24-hour floor (`MIN_SWEEP_TIMELOCK_SECS =
+86_400`), but a pending request always keeps the value it was requested with.
 
 ```
 t=0 request_sweep -> pending
   |-- request_sweep again: overwrite, timelock restarts at the new requested_at
-  |-- cancel_sweep: clear request (idempotent)
-  `-- t >= 72h execute_sweep:
+  |-- cancel_sweep: clear request (idempotent), emit sweep_cancelled(to, amount)
+  |-- set_sweep_timelock: changes future requests only, emits sweep_timelock_changed(old, new)
+  `-- t >= requested_at + timelock_secs execute_sweep:
         amount <= balance(vault) - CreditedTotal - VestingReserved
         else InsufficientFreeFunds (18)
         transfer, clear request, emit sweep_executed
@@ -366,7 +370,7 @@ sequenceDiagram
 ```
 Caption: see the [contract reference](contract-reference.md#errors).
 
-Sweep path with the 72-hour timelock:
+Sweep path with the default 72-hour timelock (configurable down to 24h):
 
 ```mermaid
 sequenceDiagram
@@ -374,7 +378,7 @@ sequenceDiagram
     participant Vault
     participant Token
     Admin->>Vault: request_sweep(to, amount)
-    Note over Vault: SWEEP_TIMELOCK_SECS = 259_200s (72h)
+    Note over Vault: timelock_secs = configured value (default 259_200s / 72h, floor 86_400s / 24h)
     Admin->>Vault: execute_sweep()
     Vault->>Vault: check amount <= balance - credited - reserved
     Vault->>Token: transfer(vault, to, amount)

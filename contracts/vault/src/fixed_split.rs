@@ -11,8 +11,15 @@ use crate::types::*;
 /// Total basis points in a whole (100.00%).
 const BASIS_POINTS: i128 = 10_000;
 
-/// Validate and store the fixed share list. The basis-point values must sum
-/// to exactly 10_000.
+/// Maximum number of recipients `configure_fixed_shares` accepts. The cap
+/// keeps one `distribute_fixed` transaction (which loops over the list) well
+/// inside the Soroban transaction budget instead of letting a large list brick
+/// the fixed-split strategy.
+pub const MAX_FIXED_SHARES: u32 = 32;
+
+/// Validate and store the fixed share list. The list may hold at most
+/// [`MAX_FIXED_SHARES`] recipients and its basis-point values must sum to
+/// exactly 10_000.
 pub(crate) fn configure_fixed_shares(
     env: &Env,
     shares: &Vec<(Address, u32)>,
@@ -20,6 +27,10 @@ pub(crate) fn configure_fixed_shares(
     let admin = storage::get_admin(env)?;
     admin.require_auth();
     storage::bump_instance(env);
+
+    if shares.len() > MAX_FIXED_SHARES {
+        return Err(SplitStreamError::TooManyFixedShares);
+    }
 
     let mut sum: u64 = 0;
     for (_address, bps) in shares.iter() {
