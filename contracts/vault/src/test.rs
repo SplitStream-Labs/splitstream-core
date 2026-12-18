@@ -167,6 +167,7 @@ mod deposit_claims {
         );
 
         assert_eq!(t.token_balance(&t.contract_id), 1_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -180,6 +181,7 @@ mod deposit_claims {
             t.client().try_deposit(&t.admin, &-5),
             Err(Ok(SplitStreamError::InvalidAmount))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -189,6 +191,7 @@ mod deposit_claims {
             t.client().try_initialize(&t.admin, &t.oracle, &t.token),
             Err(Ok(SplitStreamError::AlreadyInitialized))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -208,6 +211,7 @@ mod deposit_claims {
         t.client().withdraw(&t.admin);
         assert_eq!(t.client().get_balance(&t.admin), 0);
         assert_eq!(t.token_balance(&t.admin), 400);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -217,6 +221,7 @@ mod deposit_claims {
             t.client().try_withdraw(&t.admin),
             Err(Ok(SplitStreamError::InsufficientBalance))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -233,6 +238,7 @@ mod deposit_claims {
             Err(Ok(SplitStreamError::AlreadyClaimed))
         );
         assert!(t.client().has_claimed(&1, &t.admin));
+        assert_conserved(&t);
     }
 
     #[test]
@@ -257,6 +263,7 @@ mod deposit_claims {
                 .try_credit_claim(&t.admin, &1, &101, proof_for(&claims, &t.admin)),
             Err(Ok(SplitStreamError::InvalidProof))
         );
+        assert_conserved(&t);
     }
 }
 mod merkle_tests {
@@ -271,6 +278,7 @@ mod merkle_tests {
         assert_eq!(h1, leaf_hash(&env, &a, 100));
         assert_ne!(h1, leaf_hash(&env, &a, 101));
         assert_ne!(h1, leaf_hash(&env, &b, 100));
+        // No vault state in pure hash tests; skip conservation check
     }
 
     #[test]
@@ -285,6 +293,7 @@ mod merkle_tests {
             let leaf = leaf_hash(&env, addr, *amt);
             assert!(verify_proof(&env, &leaf, proof, &root), "leaf {:?}", addr);
         }
+        // No vault state in pure merkle verification tests
     }
 
     #[test]
@@ -307,6 +316,7 @@ mod merkle_tests {
         // An arbitrary root rejects every proof.
         let fake_root = BytesN::from_array(&env, &[0x42; 32]);
         assert!(!verify_proof(&env, &leaf_a, proof_a, &fake_root));
+        // No vault state in pure merkle tests
     }
 
     #[test]
@@ -316,6 +326,7 @@ mod merkle_tests {
         let (root, claims) = build_manifest(&env, &[(a.clone(), 100)]);
         assert_eq!(root, leaf_hash(&env, &a, 100));
         assert!(claims[0].2.is_empty());
+        // No vault state in pure merkle tests
     }
 }
 mod challenge_window {
@@ -345,6 +356,7 @@ mod challenge_window {
         t.client()
             .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
         assert_eq!(t.client().get_balance(&t.admin), 100);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -377,6 +389,7 @@ mod challenge_window {
         t.client()
             .credit_claim(&t.admin, &1, &200, proof_for(&claims2, &t.admin));
         assert_eq!(t.client().get_balance(&t.admin), 200);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -397,6 +410,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&1, &root2, &200),
             Err(Ok(SplitStreamError::ClaimsAlreadyStarted))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -410,6 +424,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&1, &root2, &200),
             Err(Ok(SplitStreamError::ChallengeWindowClosed))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -424,6 +439,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&1, &root3, &300),
             Err(Ok(SplitStreamError::RootAlreadyReplaced))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -434,6 +450,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&42, &root, &100),
             Err(Ok(SplitStreamError::CycleNotFound))
         );
+        assert_conserved(&t);
     }
 }
 mod fixed_vesting_sweep {
@@ -468,6 +485,7 @@ mod fixed_vesting_sweep {
         ];
         t.client().configure_fixed_shares(&good);
         assert_eq!(t.client().get_fixed_shares(), good);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -490,6 +508,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().get_balance(&t.admin), 504);
         assert_eq!(t.client().get_balance(&t.oracle), 302);
         assert_eq!(t.client().get_balance(&t.contract_id), 201);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -504,6 +523,7 @@ mod fixed_vesting_sweep {
             t.client().try_admin_distribute_fixed(&0),
             Err(Ok(SplitStreamError::InvalidAmount))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -527,6 +547,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().get_balance(&t.admin), 504);
         assert_eq!(t.client().get_balance(&t.oracle), 302);
         assert_eq!(t.client().get_balance(&t.contract_id), 201);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -541,6 +562,7 @@ mod fixed_vesting_sweep {
         // what comes back out on withdrawal.
         assert_eq!(t.token_balance(&t.admin), 2_000);
         assert_eq!(t.token_balance(&t.contract_id), 8_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -564,6 +586,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().claim_vested(&t.admin), 500);
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         assert_eq!(t.token_balance(&t.admin), 1_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -584,6 +607,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         t.env.ledger().set_sequence_number(300); // fully vested = 2_000
         assert_eq!(t.client().claim_vested(&t.admin), 1_500);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -601,6 +625,7 @@ mod fixed_vesting_sweep {
             t.client().try_claim_vested(&t.admin),
             Err(Ok(SplitStreamError::NoVestingSchedule))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -611,6 +636,7 @@ mod fixed_vesting_sweep {
             t.client().try_claim_vested(&stranger),
             Err(Ok(SplitStreamError::NoVestingSchedule))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -639,6 +665,7 @@ mod fixed_vesting_sweep {
             t.client().try_execute_sweep(),
             Err(Ok(SplitStreamError::NoSweepPending))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -664,6 +691,7 @@ mod fixed_vesting_sweep {
             .set_timestamp(1_000_000 + 10 + SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.admin), 2_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -677,6 +705,7 @@ mod fixed_vesting_sweep {
         );
         // Cancelling again with nothing pending is a no-op, not an error.
         t.client().cancel_sweep();
+        assert_conserved(&t);
     }
 
     #[test]
@@ -708,6 +737,7 @@ mod fixed_vesting_sweep {
             t.client().try_execute_sweep(),
             Err(Ok(SplitStreamError::NoSweepPending))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -718,6 +748,7 @@ mod fixed_vesting_sweep {
             t.env.events().all().filter_by_contract(&t.contract_id),
             vec![&t.env]
         );
+        assert_conserved(&t);
     }
 
     /// 32 recipients: 16 x 313 bps + 16 x 312 bps = 10_000 bps.
@@ -759,6 +790,7 @@ mod fixed_vesting_sweep {
         );
         // The stored list is untouched by the rejected call.
         assert_eq!(t.client().get_fixed_shares(), shares);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -791,6 +823,7 @@ mod fixed_vesting_sweep {
         assert!(mem > 0);
         assert!(cpu < 10_000_000);
         assert!(mem < 5_000_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -813,6 +846,7 @@ mod fixed_vesting_sweep {
         t.client().create_vesting(&t.admin, &1_000, &100);
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         assert_eq!(t.client().get_vesting_reserved(), 0);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -822,6 +856,7 @@ mod fixed_vesting_sweep {
             t.client().try_request_sweep(&t.oracle, &0),
             Err(Ok(SplitStreamError::InvalidAmount))
         );
+        assert_conserved(&t);
     }
 }
 mod solvency {
@@ -856,6 +891,7 @@ mod solvency {
         t.env.ledger().set_timestamp(2 * SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 9_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -881,6 +917,7 @@ mod solvency {
         assert_eq!(t.client().claim_vested(&t.admin), 2_000);
         assert_eq!(t.client().get_vesting_reserved(), 2_000);
         assert_eq!(t.client().get_available_funds(), 6_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -901,6 +938,7 @@ mod solvency {
             Err(Ok(SplitStreamError::CycleTotalExceeded))
         );
         assert_eq!(t.client().get_total_credited(), 100);
+        assert_conserved(&t);
     }
 }
 mod auth {
@@ -1135,6 +1173,45 @@ mod auth {
     }
 }
 
+/// Assert that the vault's accounting identity holds.
+///
+/// The vault's core conservation principle is:
+/// `token_balance(vault) == credited_total + vesting_reserved + available_funds`
+///
+/// Available funds is the pool's remaining liquidity after all liabilities
+/// (pull-payment credits + vesting reserves). The identity must hold after
+/// every public function that changes state.
+///
+/// **Deliberately excluded:**
+/// - `dust`: Rounding dust lost in fixed-split distributions (truncated
+///   toward zero per recipient when the amount doesn't divide evenly). This
+///   is a known, unavoidable consequence of fixed-point arithmetic and is
+///   tolerated (see test `distribute_fixed_basis_point_shares`).
+/// - `swept_funds`: Token sent via `execute_sweep`. Once swept, the token
+///   leaves the vault and the identity no longer includes it. Future vesting
+///   or credited balances owed to contributors are protected in
+///   `vesting_reserved` and `credited_total` respectively, so a sweep never
+///   violates the identity in the present state.
+fn assert_conserved(t: &TestEnv) {
+    let vault_balance = t.token_balance(&t.contract_id);
+    let credited_total = t.client().get_total_credited();
+    let vesting_reserved = t.client().get_vesting_reserved();
+    let available = t.client().get_available_funds();
+
+    // The identity: vault's token balance must equal the sum of all liabilities
+    // plus free cash.
+    let accounted_total = credited_total
+        .checked_add(vesting_reserved)
+        .and_then(|sum| sum.checked_add(available))
+        .expect("accounting overflow");
+
+    assert_eq!(
+        vault_balance, accounted_total,
+        "accounting identity violated: token_balance={} != credited_total={} + vesting_reserved={} + available_funds={}",
+        vault_balance, credited_total, vesting_reserved, available
+    );
+}
+
 mod metadata {
     use super::*;
     use crate::storage::INSTANCE_TTL_LEDGERS;
@@ -1163,6 +1240,7 @@ mod metadata {
             metadata.author,
             String::from_str(&t.env, "SplitStream Labs")
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1186,6 +1264,7 @@ mod metadata {
             .env
             .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl());
         assert_eq!(ttl_after, ttl_before);
+        assert_conserved(&t);
     }
 }
 
@@ -1201,6 +1280,7 @@ mod sweep_timelock_config {
         let t = setup();
         assert_eq!(SWEEP_TIMELOCK_SECS, 259_200);
         assert_eq!(t.client().get_sweep_timelock(), SWEEP_TIMELOCK_SECS);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1224,6 +1304,7 @@ mod sweep_timelock_config {
         // Exactly the 24h floor is accepted.
         t.client().set_sweep_timelock(&MIN_SWEEP_TIMELOCK_SECS);
         assert_eq!(t.client().get_sweep_timelock(), MIN_SWEEP_TIMELOCK_SECS);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1265,6 +1346,7 @@ mod sweep_timelock_config {
                 )
             ]
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1288,6 +1370,7 @@ mod sweep_timelock_config {
         t.env.ledger().set_timestamp(1_000_000 + SEVEN_DAYS_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 2_500);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1312,6 +1395,7 @@ mod sweep_timelock_config {
             .set_timestamp(1_000_000 + MIN_SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 2_500);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1349,6 +1433,7 @@ mod sweep_timelock_config {
             .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 2_500);
+        assert_conserved(&t);
     }
 }
 
@@ -1372,6 +1457,7 @@ mod cycle_root_and_ttl {
         client.challenge_and_replace_root(&1, &new_root, &2_000);
         assert_eq!(client.get_cycle_root(&1), Some(new_root.clone()));
         assert_eq!(client.get_cycle_info(&1).unwrap().root, new_root);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1422,5 +1508,52 @@ mod cycle_root_and_ttl {
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        assert_conserved(&t);
     }
 }
+
+#[cfg(test)]
+mod conservation_check_broken_fixture {
+    use super::*;
+
+    /// Deliberately broken test fixture to prove `assert_conserved` catches
+    /// accounting violations. This test is expected to panic with the
+    /// accounting identity violation message.
+    #[test]
+    #[should_panic(expected = "accounting identity violated")]
+    fn broken_accounting_violates_identity() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        t.client().configure_fixed_shares(&shares);
+        t.client().distribute_fixed(&1_000);
+
+        // At this point, the state is:
+        // - token_balance = 10_000
+        // - credited_total = 1_000
+        // - vesting_reserved = 0
+        // - available_funds = 9_000
+        // The identity holds: 10_000 == 1_000 + 0 + 9_000
+        assert_conserved(&t);
+
+        // Now we artificially corrupt the accounting by directly manipulating
+        // storage to simulate a bug. We increment credited_total beyond what
+        // the actual balances sum to, breaking the identity.
+        // In real code this would be caught by assert_conserved in any test
+        // that calls a public function afterward.
+        use crate::storage;
+        t.env.as_contract(&t.contract_id, || {
+            storage::set_credited_total(&t.env, 2_000);
+        });
+
+        // Now the identity is broken:
+        // - token_balance = 10_000
+        // - credited_total = 2_000 (corrupted)
+        // - vesting_reserved = 0
+        // - available_funds = 9_000
+        // 10_000 != 2_000 + 0 + 9_000 (11_000)
+        // This assert_conserved call will panic with "accounting identity violated"
+        assert_conserved(&t);
+    }
+}
+
