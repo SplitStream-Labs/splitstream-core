@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans
+  the checkout for committed binaries, trojan-source Unicode controls, hidden
+  base64/hex payloads, pipe-to-shell downloads, `eval` on decoded data,
+  build-script network access, Python import hijacks, unpinned workflow actions
+  and miner artifacts. `.github/workflows/malware-scan.yml` runs it on push, on
+  pull requests (`--changed` against the base branch, with a
+  `malware-report` JSON artifact), weekly on `main`, and on manual dispatch;
+  rule classes and limits are documented in `docs/security-scanning.md`.
+  Developers must run
+  `python3 scripts/malware_scan.py --changed origin/main --strict` (or a full
+  `--strict` scan) before pushing and fix any finding in their changed files
+  rather than silencing it. A reviewed false positive is allowed only via a
+  `path:rule # reason` line in `.malware-scan-allowlist`, with the reason
+  explained in the PR; never allowlist a directory and keep the file empty
+  unless an entry was genuinely reviewed.
 - **Sweeps are capped at free funds.** `execute_sweep` now rejects any amount
   above `balance(vault) - CreditedTotal - VestingReserved` with the new
   `InsufficientFreeFunds` (18) error. Previously a 72-hour timelock only delayed
@@ -34,20 +49,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Read-only view `get_next_sweep_at()` returns
-  `Some(requested_at + SWEEP_TIMELOCK_SECS)` while a sweep request is pending
-  and `None` otherwise (never requested, cancelled or executed).
-- Incident switch `set_deposits_paused(bool)`: admin-only, emits
-  `deposits_paused_changed`. While paused, `deposit` fails with the new
-  `DepositsPaused` (20) error while claims, withdrawals, vesting and sweeps
-  keep working. The flag lives in instance storage and the `SECURITY.md`
-  incident runbook references it.
-- `vesting_created` now carries `previous_claimed` in its topic fields (`0` on
-  first creation, the preserved claimed amount on re-creation); the topic name
-  is unchanged.
-- `fixed_shares_configured` now carries the recipient count and total bps
-  (both computed from the validated list) instead of the share list payload;
-  a rejected configuration emits nothing.
+- `get_metadata()` read-only view returning a compile-time `ContractMetadata`:
+  `name` includes `SplitStreamVault`, `version` is the crate semantic version
+  `0.1.0` shared with `get_version()`, and `author` is `SplitStream Labs`. No
+  storage access, no auth and no TTL bump.
+- Configurable sweep timelock: admin-only `set_sweep_timelock(secs)` with a
+  24-hour floor (`MIN_SWEEP_TIMELOCK_SECS = 86_400`, rejected below it with the
+  new `SweepTimelockTooShort` error 20), a `get_sweep_timelock()` view and the
+  `sweep_timelock_changed(old, new)` event. The default remains 72 hours
+  (`SWEEP_TIMELOCK_SECS = 259_200`); each request captures the timelock in
+  force when it was made, so changing the setting never shortens an already
+  pending request.
+- `MAX_FIXED_SHARES = 32` cap on `configure_fixed_shares`, returning the new
+  append-only `TooManyFixedShares` error 21 when exceeded. At the cap one
+  `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
+  memory in the SDK test estimator.
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle
@@ -62,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Liability ledger: `CreditedTotal` and `VestingReserved` in instance storage,
   maintained transactionally with every balance write, plus the read-only views
   `get_total_credited`, `get_vesting_reserved` and `get_available_funds`.
+- One-call liability view: `get_liabilities()` returns a `Liabilities` struct
+  with `credited_total`, `vesting_reserved` and their saturating `total`,
+  matching `get_total_credited()` and `get_vesting_reserved()` in a single
+  read-only call with no TTL bump.
 - Three solvency regression tests (`test::solvency`) and a vesting-recreation
   guard test; the suite is now 40 tests.
 
@@ -77,6 +97,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `cancel_sweep` now emits `sweep_cancelled(to, amount)` with the discarded
+  recipient and amount, after the request has been cleared. Cancelling with no
+  pending request still succeeds and emits nothing.
+- `SweepRequestData` gains `timelock_secs`, captured from the configured sweep
+  timelock at request time.
 - Dependencies and tooling aligned on `soroban-sdk` 28.0.0 and `stellar-cli`
   28.1.0 (CI previously pinned CLI 27.1.0 while Cargo resolved SDK 28.0.0, and
   the docs still advertised 27.0.6). SDK 28 refuses to emit a contract artifact
