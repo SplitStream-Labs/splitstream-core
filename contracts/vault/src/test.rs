@@ -7,10 +7,11 @@
 #![cfg(test)]
 
 use soroban_sdk::{
+    contract, contractimpl,
     testutils::{
         storage::Instance as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    token, vec, Address, BytesN, Env, IntoVal, String, Symbol, Val, Vec,
+    token, vec, Address, BytesN, Env, IntoVal, MuxedAddress, String, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
