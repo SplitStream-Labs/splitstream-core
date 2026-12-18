@@ -3,6 +3,26 @@
 //! compromised admin key cannot instantly drain the pool. The timelock
 //! defaults to 72 hours and is configurable by the admin down to a 24-hour
 //! floor; each request captures the value in force when it was made.
+//!
+//! # Request Lifetime
+//!
+//! A pending sweep request has no explicit maximum age and may theoretically
+//! remain in persistent storage indefinitely (the contract does not enforce a
+//! per-request expiry). However, persistent entries in Soroban are subject to
+//! storage TTL: every write extends the TTL to ~31 days (`PERSISTENT_TTL_LEDGERS
+//! = 535_680` ledgers at 5-second block time). An old request that is never
+//! touched (never executed, re-requested, or cancelled) will naturally expire
+//! from storage after ~31 days and become unrecoverable, since `get_sweep_request`
+//! will return `NoSweepPending`.
+//!
+//! The reserved-fund check in `execute_sweep` is not time-based: even if a
+//! request somehow survives for years, it cannot exceed
+//! `balance(vault) - CreditedTotal - VestingReserved` at execution time. The
+//! combination of the timelock (72 hours) and the natural storage expiry (~31
+//! days) ensures that:
+//! 1. Sweeps are delayed by at least the configured timelock.
+//! 2. Dormant requests do not accumulate indefinitely in storage.
+//! 3. Admin cannot unilaterally drain reserved funds regardless of request age.
 
 use soroban_sdk::{Address, Env, MuxedAddress, Symbol};
 

@@ -147,7 +147,9 @@ Notes:
 - `credit_claim` verifies the proof against the root **and** tracks
   `CycleClaimedTotal(cycle_id)`: cumulative claims may not exceed
   `total_amount`, so a root whose leaves sum higher than the posted total cannot
-  over-pay.
+  over-pay. Zero-value leaves are supported: a contributor with `amount = 0` can
+  successfully claim, marking the cycle as claimed without crediting any balance.
+  This allows cycles with zero-point contributors to be fully settled.
 - Instance TTL is bumped by every state-changing function: `initialize`,
   `deposit`, `post_cycle_root`, `challenge_and_replace_root`, `credit_claim`,
   `withdraw`, `configure_fixed_shares`, `distribute_fixed`,

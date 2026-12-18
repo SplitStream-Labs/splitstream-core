@@ -46,6 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `initialize` checks whether it has already run *before* `require_auth`, so a
   second call reports `AlreadyInitialized` rather than trapping on a different
   key.
+- **Sweep requests expire via persistent storage TTL.** A pending sweep request
+  with no other lifecycle event (not executed, re-requested, or cancelled) will
+  naturally expire from persistent storage after ~31 days (the standard TTL
+  extension of `PERSISTENT_TTL_LEDGERS = 535_680` ledgers at 5-second block
+  time). This provides natural garbage collection: dormant requests do not
+  accumulate indefinitely in storage. The reserved-funds validation in
+  `execute_sweep` remains independent of request age, so even a hypothetical
+  long-lived request cannot exceed `balance(vault) - CreditedTotal -
+  VestingReserved` at execution time. Tests verify that old requests still
+  respect the reserved-fund constraint and that cancel works after long ledger
+  jumps.
 
 ### Added
 

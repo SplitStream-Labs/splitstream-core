@@ -28,7 +28,7 @@ pub(crate) fn credit_claim(
     let mut cycle =
         storage::get_cycle_info(env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
 
-    if amount <= 0 {
+    if amount < 0 {
         return Err(SplitStreamError::InvalidAmount);
     }
 

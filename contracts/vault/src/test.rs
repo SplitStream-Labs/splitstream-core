@@ -823,6 +823,67 @@ mod fixed_vesting_sweep {
             Err(Ok(SplitStreamError::InvalidAmount))
         );
     }
+
+    #[test]
+    fn sweep_request_respects_reserved_funds_after_long_ledger_jump() {
+        // Test that credited balances and vesting reserves remain protected
+        // even if a sweep request survives for an extended period without
+        // execution or cancellation. The reserved-funds check is not time-based,
+        // so it should enforce the balance constraint regardless of when the
+        // request was originally made.
+        let t = setup();
+        fund_vault(&t, 10_000);
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        t.client().configure_fixed_shares(&shares);
+        t.client().distribute_fixed(&1_000);
+
+        // Request a sweep of more than available free funds.
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &9_500);
+
+        // Jump the ledger timestamp far into the future (well beyond any
+        // per-request expiry timeout, simulating a long-dormant request).
+        // The timelock has long elapsed, but the balance constraint remains.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + 365 * 24 * 60 * 60); // ~1 year later
+
+        // The sweep still cannot execute because it would take reserved funds.
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::InsufficientFreeFunds))
+        );
+
+        // Withdraw the credited balance to free up funds.
+        t.client().withdraw(&t.admin);
+
+        // Now the sweep can execute even after the long jump.
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 9_500);
+    }
+
+    #[test]
+    fn sweep_cancel_works_after_long_ledger_jump() {
+        // Test that cancelling a sweep request works even after a significant
+        // time has elapsed. This exercises idempotency and the absence of a
+        // per-request hard expiry.
+        let t = setup();
+        fund_vault(&t, 10_000);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &5_000);
+
+        // Jump far into the future.
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + 180 * 24 * 60 * 60); // ~180 days later
+
+        // Cancel should still work and clear the old request.
+        t.client().cancel_sweep();
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+    }
 }
 mod solvency {
     use super::*;
@@ -901,6 +962,90 @@ mod solvency {
             Err(Ok(SplitStreamError::CycleTotalExceeded))
         );
         assert_eq!(t.client().get_total_credited(), 100);
+    }
+
+    #[test]
+    fn zero_amount_claim_succeeds_and_marks_claimed() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        // Manifest with one zero-amount contributor: they still appear in the tree.
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 0)]);
+        t.client().post_cycle_root(&1, &root, &0);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // Zero claim succeeds.
+        t.client()
+            .credit_claim(&t.admin, &1, &0, proof_for(&claims, &t.admin));
+
+        // has_claimed is true even though amount was zero.
+        assert!(t.client().has_claimed(&1, &t.admin));
+
+        // Balance changes by zero (stays zero).
+        assert_eq!(t.client().get_balance(&t.admin), 0);
+
+        // Total credited also stays zero.
+        assert_eq!(t.client().get_total_credited(), 0);
+
+        // The claim does not exceed the cycle cap (zero <= zero).
+        // No CycleTotalExceeded error was raised, so this passes implicitly.
+    }
+
+    #[test]
+    fn zero_amount_claim_in_mixed_cycle() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        // Mixed manifest: some contributors with points, one with zero.
+        let (root, claims) = build_manifest(
+            &t.env,
+            &[
+                (t.admin.clone(), 0),
+                (t.oracle.clone(), 500),
+            ],
+        );
+        t.client().post_cycle_root(&1, &root, &500);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // Zero claim from admin succeeds.
+        t.client()
+            .credit_claim(&t.admin, &1, &0, proof_for(&claims, &t.admin));
+        assert!(t.client().has_claimed(&1, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 0);
+
+        // Oracle can then claim their 500.
+        t.client()
+            .credit_claim(&t.oracle, &1, &500, proof_for(&claims, &t.oracle));
+        assert!(t.client().has_claimed(&1, &t.oracle));
+        assert_eq!(t.client().get_balance(&t.oracle), 500);
+        assert_eq!(t.client().get_total_credited(), 500);
+    }
+
+    #[test]
+    fn zero_claim_does_not_exceed_cycle_cap() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        // Cycle cap is zero; zero claims fit within it.
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 0)]);
+        t.client().post_cycle_root(&1, &root, &0);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // Should succeed without CycleTotalExceeded.
+        t.client()
+            .credit_claim(&t.admin, &1, &0, proof_for(&claims, &t.admin));
+
+        // Add another zero-amount contributor to the same cycle.
+        let contrib2 = Address::generate(&t.env);
+        let (root2, claims2) = build_manifest(&t.env, &[(contrib2.clone(), 0)]);
+
+        // Replace the root to add a second zero-amount contributor.
+        t.client().challenge_and_replace_root(&1, &root2, &0);
+
+        // Second zero claim also succeeds, still within cap.
+        t.client()
+            .credit_claim(&contrib2, &1, &0, proof_for(&claims2, &contrib2));
+        assert_eq!(t.client().get_total_credited(), 0);
     }
 }
 mod liabilities {
@@ -1540,5 +1685,302 @@ mod cycle_root_and_ttl {
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+    }
+}
+
+mod claim_validity_independent_of_sequence {
+    use super::*;
+
+    /// Test that claim validity is gated by **timestamp**, not ledger sequence.
+    ///
+    /// From SECURITY.md, Invariant #1:
+    /// "A posted root is not claimable until 24h have elapsed since `posted_at`
+    /// — the dispute window is enforced in `credit_claim`, not just advised by
+    /// the UI."
+    ///
+    /// From README.md:
+    /// "The challenge window and sweep timelock are measured in ledger
+    /// **timestamps** (seconds), not ledger sequence numbers, per the spec."
+    ///
+    /// This test suite demonstrates that:
+    /// - A claim at the same timestamp but different ledger sequences yields
+    ///   the same result.
+    /// - Advancing the ledger sequence alone does not open the claim window.
+    /// - Advancing the timestamp alone does open it.
+    #[test]
+    fn same_claim_at_different_sequences_with_same_timestamp_returns_same_result() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        let (root, claims) =
+            build_manifest(&t.env, &[(t.admin.clone(), 100), (t.oracle.clone(), 200)]);
+
+        // Post the cycle root at sequence 1, timestamp 1_000_000
+        t.env.ledger().set_sequence_number(1);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &300);
+
+        // Attempt claim at sequence 500, still timestamp 1_000_000
+        // (before the 24h window elapses)
+        t.env.ledger().set_sequence_number(500);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Attempt claim at sequence 1_000, still timestamp 1_000_000
+        t.env.ledger().set_sequence_number(1_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Attempt claim at sequence 1_000_000, still timestamp 1_000_000
+        t.env.ledger().set_sequence_number(1_000_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Now advance **only the timestamp** to 1_000_000 + CHALLENGE_WINDOW_SECS
+        // Keep sequence at 1_000_000.
+        t.env.ledger().set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+
+        // Verify: second user at same timestamp but different sequence succeeds too.
+        t.env.ledger().set_sequence_number(1_000_001);
+        t.client()
+            .credit_claim(&t.oracle, &1, &200, proof_for(&claims, &t.oracle));
+        assert_eq!(t.client().get_balance(&t.oracle), 200);
+    }
+
+    /// Test that advancing only the ledger sequence does NOT open the claim window.
+    #[test]
+    fn advancing_ledger_sequence_alone_does_not_open_claim_window() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+
+        // Post at sequence 1, timestamp 1_000_000
+        t.env.ledger().set_sequence_number(1);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        // Leap to sequence 1_000_000, **but keep timestamp at 1_000_000**
+        t.env.ledger().set_sequence_number(1_000_000);
+        // (timestamp unchanged at 1_000_000)
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Even at sequence 1_000_000_000, timestamp still matters.
+        t.env.ledger().set_sequence_number(1_000_000_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+    }
+
+    /// Test that advancing only the timestamp DOES open the claim window.
+    #[test]
+    fn advancing_timestamp_alone_opens_claim_window() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+
+        // Post at a fixed sequence but arbitrary starting timestamp
+        t.env.ledger().set_sequence_number(100);
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        // Attempt at same sequence, insufficient timestamp
+        t.env.ledger().set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS - 1);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Advance timestamp to the boundary (without changing sequence)
+        t.env.ledger().set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+    }
+
+    /// Test that the same claim at ledger sequences 1, 1_000 and 1_000_000
+    /// with the same timestamp returns the same result.
+    #[test]
+    fn same_claim_at_sequences_1_1000_1000000_with_same_timestamp() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+
+        // Set up the same manifest three times.
+        let (root, claims) =
+            build_manifest(&t.env, &[(t.admin.clone(), 100), (t.oracle.clone(), 200)]);
+
+        // Scenario 1: sequence 1
+        {
+            t.env.ledger().set_sequence_number(1);
+            t.env.ledger().set_timestamp(2_000_000);
+            t.client().post_cycle_root(&1, &root, &300);
+            t.env.ledger().set_timestamp(2_000_000 + CHALLENGE_WINDOW_SECS);
+            t.client()
+                .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+            assert_eq!(t.client().get_balance(&t.admin), 100);
+        }
+
+        // Clear admin's balance for the next scenario
+        t.client().withdraw(&t.admin);
+        assert_eq!(t.client().get_balance(&t.admin), 0);
+
+        // Scenario 2: sequence 1_000, same timestamp boundary
+        {
+            let (root2, claims2) =
+                build_manifest(&t.env, &[(t.admin.clone(), 100), (t.oracle.clone(), 200)]);
+            t.env.ledger().set_sequence_number(1_000);
+            t.env.ledger().set_timestamp(3_000_000);
+            t.client().post_cycle_root(&2, &root2, &300);
+            t.env.ledger().set_timestamp(3_000_000 + CHALLENGE_WINDOW_SECS);
+            t.client()
+                .credit_claim(&t.admin, &2, &100, proof_for(&claims2, &t.admin));
+            assert_eq!(t.client().get_balance(&t.admin), 100);
+        }
+
+        // Clear admin's balance for the next scenario
+        t.client().withdraw(&t.admin);
+        assert_eq!(t.client().get_balance(&t.admin), 0);
+
+        // Scenario 3: sequence 1_000_000, same timestamp boundary
+        {
+            let (root3, claims3) =
+                build_manifest(&t.env, &[(t.admin.clone(), 100), (t.oracle.clone(), 200)]);
+            t.env.ledger().set_sequence_number(1_000_000);
+            t.env.ledger().set_timestamp(4_000_000);
+            t.client().post_cycle_root(&3, &root3, &300);
+            t.env.ledger().set_timestamp(4_000_000 + CHALLENGE_WINDOW_SECS);
+            t.client()
+                .credit_claim(&t.admin, &3, &100, proof_for(&claims3, &t.admin));
+            assert_eq!(t.client().get_balance(&t.admin), 100);
+        }
+
+        // All scenarios yielded the same result: balance = 100.
+    }
+}
+
+mod claim_budget {
+    use super::*;
+    /// Build a balanced tree with `leaf_count` leaves and generate a manifest.
+    /// `leaf_count` must be a power of two.
+    fn build_large_manifest(
+        env: &Env,
+        leaf_count: usize,
+    ) -> (BytesN<32>, std::vec::Vec<(Address, i128, Vec<BytesN<32>>)>) {
+        assert!(leaf_count.is_power_of_two(), "leaf_count must be a power of two");
+        let mut entries = std::vec::Vec::with_capacity(leaf_count);
+        for i in 0..leaf_count {
+            entries.push((Address::generate(env), (i + 1) as i128));
+        }
+        build_manifest(env, &entries)
+    }
+    /// Measure and verify budget for claiming from a large tree.
+    fn measure_claim_budget(leaf_count: usize, expected_depth: usize) {
+        let t = setup();
+        fund_vault(&t, 10_000_000);
+        let (root, claims) = build_large_manifest(&t.env, leaf_count);
+        let total: i128 = claims.iter().map(|(_, amt, _)| amt).sum();
+        t.client().post_cycle_root(&1, &root, &total);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+        // Pick the first contributor (deterministic across runs).
+        let (contributor, amount, proof) = &claims[0];
+        assert_eq!(proof.len(), expected_depth, "proof depth mismatch");
+        // Measure the cost of credit_claim.
+        t.env.cost_estimate().budget().reset_tracker();
+        t.client()
+            .credit_claim(contributor, &1, amount, proof);
+        let cpu = t.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem = t.env.cost_estimate().budget().memory_bytes_cost();
+        std::println!(
+            "claim_budget (leaves={}, depth={}): cpu={} instructions, mem={} bytes",
+            leaf_count, expected_depth, cpu, mem
+        );
+        // Mainnet transaction budget: 100M instructions, 40MB memory.
+        // These bounds are conservative to ensure we stay well inside budget
+        // even with many claims in one transaction.
+        assert!(
+            cpu > 0,
+            "cpu cost must be measured (depth {})",
+            expected_depth
+        );
+        assert!(mem > 0, "mem cost must be measured");
+        // A single claim should use less than 10M instructions and 2MB.
+        assert!(
+            cpu < 10_000_000,
+            "depth {} claim used {} instructions, exceeds 10M ceiling",
+            expected_depth,
+            cpu
+        );
+        assert!(
+            mem < 2_000_000,
+            "depth {} claim used {} bytes, exceeds 2MB ceiling",
+            expected_depth,
+            mem
+        );
+        // Verify the claim succeeded.
+        assert_eq!(t.client().get_balance(contributor), *amount);
+    }
+    #[test]
+    fn claim_1024_leaves_depth_10_stays_within_budget() {
+        // 1_024 = 2^10, tree depth = 10 for a balanced tree.
+        // A single claim at depth 10 requires 10 sibling hashes.
+        measure_claim_budget(1_024, 10);
+    }
+    #[test]
+    fn claim_16384_leaves_depth_14_stays_within_budget() {
+        // 16_384 = 2^14, tree depth = 14 for a balanced tree.
+        // A single claim at depth 14 requires 14 sibling hashes.
+        measure_claim_budget(16_384, 14);
+    }
+    #[test]
+    fn repeated_claims_from_many_contributors_stay_within_budget() {
+        // Stress test: claim from many contributors sequentially and verify
+        // that the cumulative cost stays within the transaction budget.
+        // With 1_024 leaves at depth 10, claim 32 from the front.
+        let t = setup();
+        fund_vault(&t, 50_000_000);
+        let (root, claims) = build_large_manifest(&t.env, 1_024);
+        let total: i128 = claims.iter().map(|(_, amt, _)| amt).sum();
+        t.client().post_cycle_root(&1, &root, &total);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+        // Claim from the first 32 contributors and measure cumulative cost.
+        t.env.cost_estimate().budget().reset_tracker();
+        for (contributor, amount, proof) in claims.iter().take(32) {
+            t.client()
+                .credit_claim(contributor, &1, amount, proof);
+        }
+        let cpu = t.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem = t.env.cost_estimate().budget().memory_bytes_cost();
+        std::println!(
+            "claim_budget (32 claims from 1_024-leaf tree): cpu={} instructions, mem={} bytes",
+            cpu, mem
+        );
+        // 32 claims ├ù ~200K instructions per claim = ~6.4M instructions.
+        // Stay well below 100M to allow for other contract operations.
+        assert!(cpu < 20_000_000, "32 claims used {} instructions, exceeds 20M ceiling", cpu);
+        assert!(mem < 10_000_000, "32 claims used {} bytes, exceeds 10MB ceiling", mem);
+        // Verify all claims succeeded.
+        for (contributor, amount, _) in claims.iter().take(32) {
+            assert_eq!(t.client().get_balance(contributor), *amount);
+        }
     }
 }
