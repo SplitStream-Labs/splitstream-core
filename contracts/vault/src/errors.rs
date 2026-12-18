@@ -45,10 +45,14 @@ pub enum SplitStreamError {
     InsufficientFreeFunds = 18,
     /// Claims for this cycle would exceed the posted `total_amount`.
     CycleTotalExceeded = 19,
+    /// The requested sweep timelock is below the 24-hour floor.
+    SweepTimelockTooShort = 20,
+    /// More fixed-share recipients were supplied than `MAX_FIXED_SHARES`.
+    TooManyFixedShares = 21,
     /// The stored schema version is newer than this contract supports.
-    UnsupportedSchemaVersion = 20,
+    UnsupportedSchemaVersion = 22,
     /// The cycle has been retired and can no longer be claimed or replaced.
-    CycleRetired = 21,
+    CycleRetired = 23,
     /// The cycle is still inside the retirement grace period.
-    RetirementGracePeriodActive = 22,
+    RetirementGracePeriodActive = 24,
 }

@@ -35,7 +35,9 @@ leaf = sha256(contributor.to_xdr(env) ++ amount.to_xdr(env))
 
 Siblings are hashed in sorted-pair order, so proof order never matters. Both
 conventions are computed in `merkle.rs` and must match splitstream-actions
-byte-for-byte.
+byte-for-byte. See
+[building a proof from a payout manifest](#building-a-proof-from-a-payout-manifest)
+for the full byte-level derivation from a manifest to a proof.
 
 A manifest for cycle `1` with two contributors:
 
@@ -65,6 +67,191 @@ contract does, however, track the cumulative amount claimed per cycle and reject
 any claim that would push it above the posted `total_amount`
 (`CycleTotalExceeded`, 19), so a root whose leaves sum higher than the total it
 was posted with cannot over-pay.
+
+## Building a proof from a payout manifest
+
+This is the full path from a manifest to a proof, matching
+`contracts/vault/src/merkle.rs` byte-for-byte:
+
+1. **Leaf preimage:** for every `(contributor, amount)` entry in the manifest,
+   concatenate `contributor.to_xdr(env)` and `amount.to_xdr(env)`.
+2. **Leaf hash:** `leaf = sha256(preimage)`.
+3. **Sort leaves** by their 32-byte hash in ascending byte order.
+4. **Build the tree:** pair adjacent sorted leaves; hash each pair with the
+   sorted-pair rule `sha256(min(a, b) ++ max(a, b))`; repeat on the resulting
+   level until one node remains — that is the root.
+5. **Emit the proof:** the proof is the list of sibling hashes from the leaf's
+   level up to the root, bottom-up. Verification starts at the leaf and folds
+   each sibling with `hash_pair` in order; the final fold must equal the root.
+
+The worked example below uses 4 leaves (a power-of-two count, like the tree
+helper in `contracts/vault/src/test.rs`), so every level pairs cleanly.
+
+### Worked example: four leaves
+
+Manifest for cycle `1` (amounts in stroops, total `1 000`):
+
+| Contributor | Address (StrKey) | Amount |
+|---|---|---|
+| Alice | `GAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCF6M` | 400 |
+| Bob | `GARCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCFRVX` | 300 |
+| Carol | `GAZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTHCM6` | 200 |
+| Dave | `GBCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIZCA` | 100 |
+
+These are illustrative account addresses (the public key bytes are `0x11`,
+`0x22`, `0x33`, `0x44` repeated 32 times); never send real funds to them.
+
+**Step 1 — XDR encodings.** Each account `Address` encodes to 44 bytes and each
+`i128` to 20 bytes:
+
+| Contributor | `address.to_xdr(env)` | `amount.to_xdr(env)` |
+|---|---|---|
+| Alice | `00000012 00000000 00000000 1111…1111` | `0000000a 0000000000000000 0000000000000190` (400) |
+| Bob | `00000012 00000000 00000000 2222…2222` | `0000000a 0000000000000000 000000000000012c` (300) |
+| Carol | `00000012 00000000 00000000 3333…3333` | `0000000a 0000000000000000 00000000000000c8` (200) |
+| Dave | `00000012 00000000 00000000 4444…4444` | `0000000a 0000000000000000 0000000000000064` (100) |
+
+The first four bytes `00000012` are `ScVal::ADDRESS` (18), followed by
+`ScAddress::ACCOUNT` (`00000000`) and `PublicKey::ED25519` (`00000000`) plus
+the raw 32-byte public key. `amount.to_xdr` is `ScVal::I128` (10) followed by
+the 16-byte `Int128Parts` (`hi` as signed big-endian, `lo` as unsigned
+big-endian), so small amounts have a zero `hi` half.
+
+**Step 2 — leaf hashes.** `sha256(address.to_xdr(env) ++ amount.to_xdr(env))`:
+
+| Contributor | Amount | Leaf hash |
+|---|---|---|
+| Alice | 400 | `a96bb274879ae5352098059309f5eb340f22124246338958b6933e2f07161d72` |
+| Bob | 300 | `ff6ce8a9b9b6da0ff2892b635f784ad0d8e5afb6ff7660c67864285c37c28d14` |
+| Carol | 200 | `7fe7615f2591700ab4b9f0e1c19b77c0f2c6e485856b80e42a43cdd9a0f87679` |
+| Dave | 100 | `8b2bb2708d8241b030ccf89b178137dd40c24b96ca64903cea9ad41c8f9490fb` |
+
+**Step 3 — sort leaves.** Ascending by hash:
+
+1. Carol — `7fe7615f2591700ab4b9f0e1c19b77c0f2c6e485856b80e42a43cdd9a0f87679`
+2. Dave — `8b2bb2708d8241b030ccf89b178137dd40c24b96ca64903cea9ad41c8f9490fb`
+3. Alice — `a96bb274879ae5352098059309f5eb340f22124246338958b6933e2f07161d72`
+4. Bob — `ff6ce8a9b9b6da0ff2892b635f784ad0d8e5afb6ff7660c67864285c37c28d14`
+
+**Step 4 — build the tree.**
+
+- `n1 = hash_pair(Carol, Dave) = sha256(7fe7…7679 ++ 8b2b…90fb) = 2ef864e5e0a585fcc75991e0ccf1eab8794ecd51fddebf2108b4b2d60521a412`
+- `n2 = hash_pair(Alice, Bob) = sha256(a96b…1d72 ++ ff6c…8d14) = cf2eb486628647d926383cfe7aabf72b0822a6029ff2c8044c271b3ad25c2a0b`
+- `root = hash_pair(n1, n2) = sha256(2ef8…a412 ++ cf2e…2a0b) = d96aad4e66388eac0bcf3c5f911ead4aafb817503be17dafc03e9a5b3acb0058`
+
+**Step 5 — proofs.** Each proof is the sibling list from the leaf upward:
+
+| Contributor | Proof (bottom-up) | Fold |
+|---|---|---|
+| Carol | `[leaf(Dave), n2]` | `hash_pair(hash_pair(Carol, Dave), n2) = root` |
+| Dave | `[leaf(Carol), n2]` | `hash_pair(hash_pair(Dave, Carol), n2) = root` |
+| Alice | `[leaf(Bob), n1]` | `hash_pair(hash_pair(Alice, Bob), n1) = root` |
+| Bob | `[leaf(Alice), n1]` | `hash_pair(hash_pair(Bob, Alice), n1) = root` |
+
+The post goes on-chain as `post_cycle_root(1, root, 1_000)`. After the
+challenge window, Carol calls `credit_claim(Carol, 1, 200, [leaf(Dave), n2])`.
+
+### Why manifest order does not matter (sorted pairs)
+
+Leaves are sorted by hash before pairing, and each pair is hashed in ascending
+byte order. Reordering the manifest rows changes nothing: putting Alice and Bob
+before Carol and Dave still sorts to `[Carol, Dave, Alice, Bob]` and yields the
+same `n1`, `n2` and root `d96aad…0058`. At the pair level,
+`hash_pair(Carol, Dave)` and `hash_pair(Dave, Carol)` are the same call —
+the verifier swaps the operands if `a > b` — so a proof does not need to know
+whether its leaf sits on the left or right of a sibling. What *does* matter is
+the level order of the proof list (bottom-up) and the leaf preimage bytes.
+
+### Why naive SHA-256 of strings fails
+
+The contract hashes XDR bytes, not text:
+
+```
+sha256(contributor.to_xdr(env) ++ amount.to_xdr(env))
+```
+
+A naive implementation such as `sha256("GAIRCE...F6M:400")`,
+`sha256("GAIRCE...F6M" + "400")`, or hashing the decoded 32-byte public key
+followed by `str(400)` produces completely different bytes, so every proof
+built that way fails on-chain with `InvalidProof` (7). Three encoding details
+are easy to miss:
+
+- The contributor is a full `ScVal::Address` (StrKey is *not* hashed; its
+  decoded address is wrapped in the XDR `ScAddress` union). Contract addresses
+  use `ScAddress::Contract` (`00000001` + 32-byte hash), not the account form
+  shown above.
+- The amount is a 20-byte `ScVal::I128`, big-endian with a 16-byte hi/lo
+  split, not a decimal string and not a little-endian integer.
+- Pair hashing concatenates two 32-byte hashes in ascending byte order before
+  SHA-256; it is not `sha256(a ++ b)` with arbitrary sides.
+
+### Reference snippet (Python)
+
+Standard library only; reproduces the contract's `leaf_hash`, `hash_pair` and
+the root above byte-for-byte:
+
+```python
+import base64
+import hashlib
+import struct
+
+def crc16_xmodem(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+def address_to_xdr(strkey: str) -> bytes:
+    raw = base64.b32decode(strkey + "=" * (-len(strkey) % 8))
+    payload, checksum = raw[:-2], raw[-2:]
+    assert checksum == struct.pack("<H", crc16_xmodem(payload)), "bad strkey checksum"
+    assert payload[0] == 6 << 3, "expected an account (G...) address"
+    pubkey = payload[1:]
+    assert len(pubkey) == 32
+    # ScVal::Address(ScAddress::Account(AccountId(PublicKey::Ed25519(pubkey))))
+    return struct.pack(">I", 18) + struct.pack(">I", 0) + struct.pack(">I", 0) + pubkey
+
+def i128_to_xdr(amount: int) -> bytes:
+    # ScVal::I128(Int128Parts { hi: i64, lo: u64 })
+    return (
+        struct.pack(">I", 10)
+        + struct.pack(">q", amount >> 64)
+        + struct.pack(">Q", amount & ((1 << 64) - 1))
+    )
+
+def leaf_hash(strkey: str, amount: int) -> bytes:
+    return hashlib.sha256(address_to_xdr(strkey) + i128_to_xdr(amount)).digest()
+
+def hash_pair(a: bytes, b: bytes) -> bytes:
+    first, second = (a, b) if a <= b else (b, a)
+    return hashlib.sha256(first + second).digest()
+
+manifest = [
+    ("GAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCF6M", 400),  # Alice
+    ("GARCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCFRVX", 300),  # Bob
+    ("GAZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTHCM6", 200),  # Carol
+    ("GBCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIZCA", 100),  # Dave
+]
+leaves = sorted(leaf_hash(addr, amount) for addr, amount in manifest)
+level1 = [hash_pair(leaves[0], leaves[1]), hash_pair(leaves[2], leaves[3])]
+root = hash_pair(level1[0], level1[1])
+assert root.hex() == "d96aad4e66388eac0bcf3c5f911ead4aafb817503be17dafc03e9a5b3acb0058"
+
+# Carol is leaves[0]; proof = [leaf(Dave) = leaves[1], n2 = level1[1]].
+cur = leaves[0]
+for sibling in [leaves[1], level1[1]]:
+    cur = hash_pair(cur, sibling)
+assert cur == root
+```
+
+The contract-side equivalent is `merkle::leaf_hash`, `merkle::hash_pair` and
+`merkle::verify_proof` in `contracts/vault/src/merkle.rs`. The Rust contract
+test suite exercises the same convention through `verify_proof`; a committed
+cross-repo golden fixture with these exact bytes is tracked in issue #35 (not
+yet in the repository), and the contract-side `leaf_hash`/`hash_pair` were
+used to check every value in the tables above.
 
 ## Worked example: fixed splits and dust
 
@@ -126,17 +313,21 @@ duration, so a schedule never vests more than `total`. Behaviour is proven by
 and `vesting_rejects_invalid_params_and_missing_schedule` in
 `contracts/vault/src/test.rs`.
 
-## Sweep lifecycle (72-hour timeline)
+## Sweep lifecycle (72-hour default timeline)
 
-`request_sweep` records `{to, amount, requested_at}` and starts the
-`SWEEP_TIMELOCK_SECS = 259_200` second (72 hour) clock from
-`contracts/vault/src/sweep.rs`.
+`request_sweep` records `{to, amount, requested_at, timelock_secs}` and starts
+a clock of `timelock_secs` seconds — the configured sweep timelock captured at
+request time. The default is `SWEEP_TIMELOCK_SECS = 259_200` (72 hours) from
+`contracts/vault/src/sweep.rs`; the admin can raise or lower it with
+`set_sweep_timelock` down to a 24-hour floor (`MIN_SWEEP_TIMELOCK_SECS =
+86_400`), but a pending request always keeps the value it was requested with.
 
 ```
 t=0 request_sweep -> pending
   |-- request_sweep again: overwrite, timelock restarts at the new requested_at
-  |-- cancel_sweep: clear request (idempotent)
-  `-- t >= 72h execute_sweep:
+  |-- cancel_sweep: clear request (idempotent), emit sweep_cancelled(to, amount)
+  |-- set_sweep_timelock: changes future requests only, emits sweep_timelock_changed(old, new)
+  `-- t >= requested_at + timelock_secs execute_sweep:
         amount <= balance(vault) - CreditedTotal - VestingReserved
         else InsufficientFreeFunds (18)
         transfer, clear request, emit sweep_executed
@@ -196,6 +387,114 @@ There is no per-cycle cancel or re-post — `post_cycle_root` rejects an
 already-posted cycle with `CycleAlreadyPosted`. A corrected distribution has to
 be posted as a new cycle root, subject to a new 24-hour window. The only other
 admin lever over pooled funds is the sweep (72-hour timelock, below).
+
+## Dispute-window edge cases for SDK authors
+
+The rules below are what a client can rely on between `post_cycle_root` and a
+successful `credit_claim`. The deadline is
+`deadline = posted_at + CHALLENGE_WINDOW_SECS` with `CHALLENGE_WINDOW_SECS =
+86_400`; the contract compares `elapsed =
+ledger_timestamp.saturating_sub(posted_at)` against it. Claims require
+`elapsed >= 86_400`; replacement requires `elapsed < 86_400`.
+
+### Rules and the tests that pin them
+
+| Rule | Pinned by |
+|---|---|
+| Claims are rejected while `elapsed < 86_400` with `ClaimsNotYetOpen` (13); the boundary is inclusive — at exactly `posted_at + 86_400` a claim succeeds. | [`challenge_window::claim_rejected_until_window_elapses`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L324) |
+| A root can be replaced **once** per cycle; a second replacement fails with `RootAlreadyReplaced` (15). | [`challenge_window::second_replacement_rejected`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L415) |
+| Replacement **never restarts the window**: `posted_at` is preserved, so a replacement at hour 23 leaves one hour, not a fresh 24 hours. | [`challenge_window::replace_within_window_overrides_root_and_keeps_posted_at`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L350) |
+| At and after the deadline replacement fails with `ChallengeWindowClosed` (14) — `challenge_and_replace_root` requires `elapsed < 86_400`. | [`challenge_window::replacement_rejected_after_window_closes`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L402) |
+| The first successful `credit_claim` sets `claims_started = true` and locks the root permanently. `claims_started` is checked before the window, so after a claim the admin gets `ClaimsAlreadyStarted` (16) even though the window has also closed. | [`challenge_window::replacement_rejected_after_claims_started`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L382) |
+| A replaced root invalidates every proof built from the old manifest: the old proof fails with `InvalidProof` (7), while a proof built for the new root succeeds. | [`challenge_window::replace_within_window_overrides_root_and_keeps_posted_at`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L350) |
+| An unknown `cycle_id` fails with `CycleNotFound` (5) for both claims and replacement. | [`challenge_window::replacement_rejected_for_unknown_cycle`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L429), [`deposit_claims::claim_rejects_unknown_cycle_and_bad_proof`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L238) |
+| A contributor can claim only once per cycle; a second claim after the window fails with `AlreadyClaimed` (6). | [`deposit_claims::claim_rejects_double_claim`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L222) |
+| Cumulative claims are capped at the posted `total_amount`; a claim that would exceed it fails with `CycleTotalExceeded` (19). | [`solvency::claims_are_capped_at_the_posted_cycle_total`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L772) |
+| Only the contributor's own signature authorizes `credit_claim`; an oracle-signed attempt fails. Authorization is enforced by `require_auth`, which aborts the invocation rather than returning `Unauthorized` (3). | [`auth::credit_claim_requires_the_contributor`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L957) |
+| `get_cycle_root` tracks the current root: `None` before posting and the replacement root after a replacement, matching `get_cycle_info().root`. | [`cycle_root_and_ttl::get_cycle_root_returns_none_unposted_and_matches_info`](https://github.com/SplitStream-Labs/splitstream-core/blob/main/contracts/vault/src/test.rs#L1003) |
+
+### Errors by phase
+
+`challenge_and_replace_root` checks `CycleNotFound` → `ClaimsAlreadyStarted` →
+`ChallengeWindowClosed` → `RootAlreadyReplaced` in that order; `credit_claim`
+checks `CycleNotFound` → `InvalidAmount` → `ClaimsNotYetOpen` →
+`AlreadyClaimed` → `InvalidProof` → `CycleTotalExceeded` (after
+`contributor.require_auth()`, which aborts rather than returning an error).
+
+| Phase | `credit_claim(contributor, ...)` | `challenge_and_replace_root(...)` (admin) |
+|---|---|---|
+| Before the deadline (`elapsed < 86_400`) | `ClaimsNotYetOpen` (13) — or `CycleNotFound` (5) / `InvalidAmount` (12) when those fail first. `AlreadyClaimed`, `InvalidProof` and `CycleTotalExceeded` are unreachable in this phase because no claim can have succeeded yet. | Allowed once: success replaces the root and sets `replaced = true`; a second call returns `RootAlreadyReplaced` (15); unknown cycle returns `CycleNotFound` (5). `ClaimsAlreadyStarted` is unreachable before the deadline. |
+| At the deadline (`elapsed == 86_400`) | Claims open at exactly this timestamp: `ClaimsNotYetOpen` is no longer returned. Success, or `AlreadyClaimed` (6), `InvalidProof` (7), `CycleTotalExceeded` (19) (plus `CycleNotFound` (5), `InvalidAmount` (12)). | `ChallengeWindowClosed` (14) — replacement requires strictly `elapsed < 86_400`. If a claim landed at the same timestamp, `ClaimsAlreadyStarted` (16) is returned instead, because it is checked first. |
+| After the deadline (`elapsed > 86_400`) | Same as at the deadline. Once the first claim succeeds the root is final forever. | `ChallengeWindowClosed` (14) if no claim has succeeded; `ClaimsAlreadyStarted` (16) if any claim has succeeded (checked first). Replacement is impossible. |
+
+For all phases, `post_cycle_root` for an already-posted `cycle_id` returns
+`CycleAlreadyPosted` (4); there is one post per cycle and no per-cycle cancel
+or re-post.
+
+### Cached proofs and simulations
+
+- **Cached proofs.** A proof is valid only against the root it was built from.
+  A replacement (`get_cycle_info(cycle_id).replaced == true`) changes the
+  stored root, so every proof and manifest built for the old root is stale and
+  fails with `InvalidProof` (7). Cache the root alongside the proof and reuse
+  the proof only while the root read from `get_claim_context().root` (or
+  `get_cycle_root`) matches it. `get_claim_context` returns `root` but not
+  `replaced`; compare the root bytes, or call `get_cycle_info` when you need
+  `replaced` and `claims_started`.
+- **Simulations.** A simulation is a dry run against current ledger state; it
+  reserves nothing and cannot lock the root. It can be invalidated in three
+  ways:
+  - **Before the window.** Simulating `credit_claim` with `elapsed < 86_400`
+    deterministically returns `ClaimsNotYetOpen` (13) even if the real
+    submission would succeed later. Only simulate once `claims_open` is `true`.
+  - **Root replaced inside the window.** A successful simulation against the
+    old root can be invalidated by `challenge_and_replace_root` before you
+    submit; the real call then returns `InvalidProof` (7).
+  - **State moved under you.** Another contributor's claim can consume the
+    remaining `total_amount` (`CycleTotalExceeded`, 19), or your own earlier
+    submission can land first (`AlreadyClaimed`, 6). Re-read the claim context
+    after any of these errors and only retry if `claimed` is still `false` and
+    the root has not changed.
+- **`claims_open` is derived, not stored.** `get_claim_context().claims_open`
+  is computed from the current ledger timestamp (`elapsed >= 86_400`) and is
+  `false` for an unposted cycle (`root` is `None`, `posted_at` is `0`).
+
+### Safe client sequence
+
+1. **Read cycle info.** Call `get_claim_context(cycle_id, contributor)` (or
+   `get_cycle_info`, `has_claimed` and `get_balance` separately). Snapshot
+   `root`, `total_amount`, `posted_at`, `claims_open`, `claimed` and `balance`;
+   compute `deadline = posted_at + 86_400`.
+2. **Check the deadline.** If `root` is `None`, the cycle is not posted — wait.
+   If `claims_open` is `false`, the dispute window is still running — wait
+   until the ledger timestamp is at least `deadline`; do not simulate or submit
+   yet. If `claims_open` is `true`, the window is over and the root can no
+   longer be replaced (a replacement after the deadline is rejected with
+   `ChallengeWindowClosed`, or `ClaimsAlreadyStarted` once anyone has claimed).
+3. **Check claim state.** If `claimed` is `true`, stop — nothing to claim.
+   Otherwise fetch the manifest whose root equals the snapshot `root`, rebuild
+   the proof for `(contributor, amount)`, and discard any cached proof whose
+   root differs.
+4. **Simulate.** Simulate `credit_claim(contributor, cycle_id, amount, proof)`
+   (read-only simulation via Soroban RPC or the SDK's simulate path) at or
+   after the deadline. If it returns `ClaimsNotYetOpen` (13), wait for the
+   deadline; if `InvalidProof` (7), re-read the context — the root may have
+   been replaced — and rebuild against the new root; if `AlreadyClaimed` (6)
+   or `CycleTotalExceeded` (19), stop; do not submit. A successful simulation
+   is not a guarantee: re-check after any error.
+5. **Submit.** Submit `credit_claim(contributor, cycle_id, amount, proof)`
+   signed by the contributor (the `contributor.require_auth()` check requires
+   that address's signature). Treat `InvalidProof` (7) as "re-read and
+   rebuild", `AlreadyClaimed` (6) as success-on-retry only after confirming
+   `claimed == true`, and `CycleTotalExceeded` (19) as terminal for this cycle.
+6. **Confirm and withdraw.** Re-read `has_claimed(cycle_id, contributor)` or
+   `get_claim_context` to confirm `claimed == true` and the credited
+   `balance`, then call `withdraw(contributor)` signed by the contributor. An
+   empty balance returns `InsufficientBalance` (8).
+
+The window never restarts on replacement: `posted_at` is not touched by
+`challenge_and_replace_root`, so step 2's `deadline` computed from the
+original post stays valid across a replacement.
 
 ## The three settlement strategies
 
@@ -258,7 +557,7 @@ sequenceDiagram
 ```
 Caption: see the [contract reference](contract-reference.md#errors).
 
-Sweep path with the 72-hour timelock:
+Sweep path with the default 72-hour timelock (configurable down to 24h):
 
 ```mermaid
 sequenceDiagram
@@ -266,7 +565,7 @@ sequenceDiagram
     participant Vault
     participant Token
     Admin->>Vault: request_sweep(to, amount)
-    Note over Vault: SWEEP_TIMELOCK_SECS = 259_200s (72h)
+    Note over Vault: timelock_secs = configured value (default 259_200s / 72h, floor 86_400s / 24h)
     Admin->>Vault: execute_sweep()
     Vault->>Vault: check amount <= balance - credited - reserved
     Vault->>Token: transfer(vault, to, amount)
