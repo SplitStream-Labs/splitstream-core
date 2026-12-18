@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `configure_fixed_shares` now rejects duplicate recipients with
+  `DuplicateRecipient` (20) instead of splitting one address across entries.
+- `cycle_posted` now carries `posted_at` in its data payload; the topic tuple
+  (`cycle_posted`, `cycle_id`, `root`, `total_amount`) is unchanged.
+
 ### Security
 
 - **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans

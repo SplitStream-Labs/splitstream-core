@@ -7,10 +7,11 @@
 #![cfg(test)]
 
 use soroban_sdk::{
+    contract, contractimpl,
     testutils::{
         storage::Instance as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    token, vec, Address, BytesN, Env, IntoVal, String, Symbol, Val, Vec,
+    token, vec, Address, BytesN, Env, IntoVal, MuxedAddress, String, Symbol, Val, Vec,
 };
 
 use crate::errors::SplitStreamError;
@@ -137,6 +138,78 @@ fn fund_vault(t: &TestEnv, amount: i128) {
     t.sac().mint(&t.admin, &amount);
     t.client().deposit(&t.admin, &amount);
 }
+#[contract]
+pub struct MockToken;
+
+#[contractimpl]
+impl MockToken {
+    pub fn set_behavior(env: Env, mode: u32, vault: Address, target: Address) {
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "mode"), &mode);
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "vault"), &vault);
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "target"), &target);
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "count"), &0_u32);
+    }
+    pub fn balance(env: Env, _id: Address) -> i128 {
+        let mode: u32 = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "mode"))
+            .unwrap_or(0);
+        if mode == 2 {
+            1_000_000
+        } else {
+            0
+        }
+    }
+    pub fn transfer(env: Env, _from: Address, _to: MuxedAddress, _amount: i128) {
+        let mode: u32 = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "mode"))
+            .unwrap_or(0);
+        match mode {
+            1 => panic!("mock token: transfer failed"),
+            2 => panic!("mock token: insufficient real balance"),
+            3 => {
+                let vault: Address = env
+                    .storage()
+                    .instance()
+                    .get(&Symbol::new(&env, "vault"))
+                    .unwrap();
+                let target: Address = env
+                    .storage()
+                    .instance()
+                    .get(&Symbol::new(&env, "target"))
+                    .unwrap();
+                let _ = SplitStreamVaultClient::new(&env, &vault).try_withdraw(&target);
+                let count: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&Symbol::new(&env, "count"))
+                    .unwrap_or(0);
+                env.storage()
+                    .instance()
+                    .set(&Symbol::new(&env, "count"), &(count + 1));
+            }
+            _ => {}
+        }
+    }
+    pub fn transfer_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&Symbol::new(&env, "count"))
+            .unwrap_or(0)
+    }
+}
+
 mod deposit_claims {
     use super::*;
 
