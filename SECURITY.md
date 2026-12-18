@@ -58,6 +58,17 @@ test coverage, not an external review. Treat this as pre-audit software:
 appropriate for Testnet and for controlled Mainnet use with amounts you can
 afford to lose, not yet for large unattended treasuries.
 
+## Token trust anchor
+
+The SEP-41 token address is fixed at `initialize`. A malicious or broken token
+is a trust anchor: it can revert or return false on `transfer`, report a false
+balance, or attempt re-entrancy. The vault uses checks-effects-interactions
+(zeroing balances and liabilities before `transfer`), so a reverting or
+re-entrant token cannot double-pay or corrupt accounting; a false balance can
+still make a sweep attempt fail, but cannot move more than the token's own
+`transfer` allows. Deployments must use the official Stellar Asset Contract
+(SAC) or a reviewed SEP-41 implementation.
+
 ## Threat model
 
 The vault holds pooled funds in a single SEP-41 token. Actors and trust

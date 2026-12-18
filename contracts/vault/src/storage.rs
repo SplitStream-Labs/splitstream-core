@@ -48,8 +48,10 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
-    /// Minimum deposit in token units — instance storage (default 0).
-    MinDeposit,
+    /// Schema version of this deployment — instance storage.
+    SchemaVersion,
+    /// True once a cycle has been retired — persistent storage.
+    CycleRetired(u64),
     /// Configured sweep timelock in seconds — instance storage.
     SweepTimelock,
 }
@@ -75,15 +77,20 @@ pub fn bump_persistent(env: &Env, key: &DataKey) {
         .extend_ttl(key, PERSISTENT_TTL_LEDGERS, PERSISTENT_TTL_LEDGERS);
 }
 
-pub fn get_min_deposit(env: &Env) -> i128 {
+/// Current storage schema version written by `initialize`.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+pub fn get_schema_version(env: &Env) -> u32 {
     env.storage()
         .instance()
-        .get::<DataKey, i128>(&DataKey::MinDeposit)
+        .get::<DataKey, u32>(&DataKey::SchemaVersion)
         .unwrap_or(0)
 }
 
-pub fn set_min_deposit(env: &Env, amount: i128) {
-    env.storage().instance().set(&DataKey::MinDeposit, &amount);
+pub fn set_schema_version(env: &Env, version: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::SchemaVersion, &version);
 }
 
 /// True once `initialize` has stored the admin.
@@ -351,4 +358,23 @@ pub fn clear_sweep_request(env: &Env) -> Option<SweepRequestData> {
         env.storage().persistent().remove(&key);
     }
     existing
+}
+
+/// True when a cycle has been retired. Missing entry means not retired.
+pub fn is_cycle_retired(env: &Env, cycle_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DataKey::CycleRetired(cycle_id))
+}
+
+/// Mark a cycle retired and extend its TTL.
+pub fn set_cycle_retired(env: &Env, cycle_id: u64) {
+    let key = DataKey::CycleRetired(cycle_id);
+    env.storage().persistent().set(&key, &true);
+    bump_persistent(env, &key);
+}
+
+/// True when a pending sweep request exists (false on uninitialized storage).
+pub fn has_sweep_request(env: &Env) -> bool {
+    env.storage().persistent().has(&DataKey::SweepRequest)
 }
