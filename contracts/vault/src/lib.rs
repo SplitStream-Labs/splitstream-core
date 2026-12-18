@@ -42,11 +42,13 @@ mod property_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, token, Address, BytesN, Env, MuxedAddress, String, Symbol, Vec,
+};
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{ClaimContext, ContractMetadata, CycleInfo, SweepRequestData, VestingData};
 
 /// The SplitStream payout vault.
 #[contract]
@@ -248,19 +250,31 @@ impl SplitStreamVault {
         vesting::claim_vested(&env, &contributor)
     }
 
-    /// Register (or overwrite) a sweep request, starting the 72h timelock.
+    /// Register (or overwrite) a sweep request, starting the configured sweep
+    /// timelock (72h default). The value in force is captured into the
+    /// request, so later timelock changes cannot shorten this request's wait.
     pub fn request_sweep(env: Env, to: Address, amount: i128) -> Result<(), SplitStreamError> {
         sweep::request_sweep(&env, &to, amount)
     }
 
-    /// Execute the pending sweep once the timelock has elapsed.
+    /// Execute the pending sweep once the request's timelock has elapsed.
     pub fn execute_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::execute_sweep(&env)
     }
 
-    /// Cancel any pending sweep request (idempotent).
+    /// Cancel any pending sweep request (idempotent). Emits
+    /// `sweep_cancelled(to, amount)` with the discarded request only when one
+    /// existed.
     pub fn cancel_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::cancel_sweep(&env)
+    }
+
+    /// Update the sweep timelock (admin-gated). Rejects values below the
+    /// 24-hour floor (`MIN_SWEEP_TIMELOCK_SECS`) with `SweepTimelockTooShort`
+    /// and emits `sweep_timelock_changed(old, new)`. Pending requests keep the
+    /// timelock captured when they were requested.
+    pub fn set_sweep_timelock(env: Env, secs: u64) -> Result<(), SplitStreamError> {
+        sweep::set_sweep_timelock(&env, secs)
     }
 
     // ── View functions (read-only, no auth) ────────────────────────────────
@@ -314,6 +328,22 @@ impl SplitStreamVault {
         }
     }
 
+    /// Compile-time contract identity (`name`, `version`, `author`) for
+    /// explorers and wallets. Values are constants: no storage, no auth, no
+    /// TTL bump.
+    pub fn get_metadata(env: Env) -> ContractMetadata {
+        ContractMetadata {
+            name: String::from_str(&env, types::METADATA_NAME),
+            version: String::from_str(&env, types::CONTRACT_VERSION),
+            author: String::from_str(&env, types::METADATA_AUTHOR),
+        }
+    }
+
+    /// The configured sweep timelock in seconds; 72 hours when never set.
+    pub fn get_sweep_timelock(env: Env) -> u64 {
+        storage::get_sweep_timelock(&env)
+    }
+
     /// Vesting schedule for a contributor, if any.
     pub fn get_vesting(env: Env, contributor: Address) -> Option<VestingData> {
         storage::get_vesting(&env, &contributor)
@@ -332,6 +362,21 @@ impl SplitStreamVault {
     /// Amount still owed under vesting schedules (`sum(total - claimed)`).
     pub fn get_vesting_reserved(env: Env) -> i128 {
         storage::get_vesting_reserved(&env)
+    }
+
+    /// One-call liability snapshot: `credited_total` (pull-payment balances),
+    /// `vesting_reserved` (unvested schedule remaining) and their saturating
+    /// `total`. Matches `get_total_credited()` and `get_vesting_reserved()`
+    /// without straddling two invocations. Read-only: no storage writes and no
+    /// TTL bump.
+    pub fn get_liabilities(env: Env) -> Liabilities {
+        let credited_total = storage::get_credited_total(&env);
+        let vesting_reserved = storage::get_vesting_reserved(&env);
+        Liabilities {
+            credited_total,
+            vesting_reserved,
+            total: credited_total.saturating_add(vesting_reserved),
+        }
     }
 
     /// Token balance the vault actually controls: credited balances plus

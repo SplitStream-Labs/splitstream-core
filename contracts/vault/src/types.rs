@@ -1,6 +1,6 @@
 //! Data types shared by the vault's storage and logic modules.
 
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, String};
 
 /// Challenge-window state for one payout cycle.
 ///
@@ -55,6 +55,10 @@ pub struct SweepRequestData {
     /// Ledger timestamp (seconds) the request was made; the timelock is
     /// measured from this instant.
     pub requested_at: u64,
+    /// Timelock captured from the configured value at request time.
+    /// `execute_sweep` enforces this snapshot so changing the configured
+    /// timelock can never shorten an already-pending request's wait.
+    pub timelock_secs: u64,
 }
 
 /// Frozen event topic names (part of the cross-repo ABI). Every emit site and
@@ -72,6 +76,45 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
+
+/// Semantic version of this contract build, taken from `Cargo.toml` at
+/// compile time. `get_metadata().version` and `get_version()` share this
+/// value so clients cannot observe two different versions.
+pub const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Product name reported by `get_metadata()`.
+pub const METADATA_NAME: &str = "SplitStreamVault";
+/// Maintainer reported by `get_metadata()`.
+pub const METADATA_AUTHOR: &str = "SplitStream Labs";
+
+/// Compile-time contract identity returned by `get_metadata()`. No storage is
+/// read or written and the instance TTL is not bumped.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractMetadata {
+    /// Product name; includes `SplitStreamVault`.
+    pub name: String,
+    /// Semantic version, matching `Cargo.toml` and `get_version()`.
+    pub version: String,
+    /// Maintainer of the contract.
+    pub author: String,
+}
+
+/// One-call liability snapshot for solvency monitoring.
+///
+/// `CreditedTotal` and `VestingReserved` are stored separately in instance
+/// storage; reading them through one invocation ensures the reported position
+/// cannot straddle two ledger states.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Liabilities {
+    /// Sum of every contributor's outstanding pull-payment balance.
+    pub credited_total: i128,
+    /// Amount still owed under vesting schedules (`sum(total - claimed)`).
+    pub vesting_reserved: i128,
+    /// Saturating sum of `credited_total` and `vesting_reserved`.
+    pub total: i128,
+}
 
 /// Batch read snapshot for SDK claim checks (single invocation, no TTL bump).
 #[contracttype]
