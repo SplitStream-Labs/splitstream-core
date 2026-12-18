@@ -391,12 +391,30 @@ mod challenge_window {
         t.client()
             .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
 
+        // Check that claims_started blocks replacement and doesn't change state.
+        let stored_before = t.client().get_cycle_info(&1).unwrap();
         let (root2, _) = build_manifest(&t.env, &[(t.admin.clone(), 200)]);
-        // claims_started takes precedence even though the window has also closed.
-        assert_eq!(
-            t.client().try_challenge_and_replace_root(&1, &root2, &200),
-            Err(Ok(SplitStreamError::ClaimsAlreadyStarted))
-        );
+        
+        // Try replacement within the window (would normally be allowed, but
+        // claims_started takes precedence).
+        let err = t
+            .client()
+            .try_challenge_and_replace_root(&1, &root2, &200)
+            .unwrap_err();
+        assert_eq!(err, Ok(SplitStreamError::ClaimsAlreadyStarted));
+        
+        // Try replacement after window closes; same error, proving the order.
+        t.env.ledger().set_timestamp(1_000_000 + 2 * CHALLENGE_WINDOW_SECS);
+        let err = t
+            .client()
+            .try_challenge_and_replace_root(&1, &root2, &200)
+            .unwrap_err();
+        assert_eq!(err, Ok(SplitStreamError::ClaimsAlreadyStarted));
+
+        // Root and total unchanged after both attempts.
+        let stored_after = t.client().get_cycle_info(&1).unwrap();
+        assert_eq!(stored_before.root, stored_after.root);
+        assert_eq!(stored_before.total_amount, stored_after.total_amount);
     }
 
     #[test]
