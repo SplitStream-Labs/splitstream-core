@@ -10,6 +10,7 @@ use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_CLAIM_CREDITED, EVENT_WITHDRAWN}
 
 /// Whether claims are open for a cycle under the same rule `credit_claim`
 /// enforces. Unposted cycles are not open.
+#[allow(dead_code)]
 pub(crate) fn is_claims_open(env: &Env, cycle_id: u64) -> bool {
     match storage::get_cycle_info(env, cycle_id) {
         Some(cycle) => {
@@ -22,6 +23,7 @@ pub(crate) fn is_claims_open(env: &Env, cycle_id: u64) -> bool {
 
 /// Challenge deadline for a cycle (`posted_at + CHALLENGE_WINDOW_SECS`), or
 /// `None` when the cycle has not been posted.
+#[allow(dead_code)]
 pub(crate) fn get_challenge_deadline(env: &Env, cycle_id: u64) -> Option<u64> {
     storage::get_cycle_info(env, cycle_id)
         .map(|cycle| cycle.posted_at.saturating_add(CHALLENGE_WINDOW_SECS))

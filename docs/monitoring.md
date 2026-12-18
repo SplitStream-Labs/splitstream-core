@@ -26,4 +26,4 @@ exceed on-hand balance.
 
 Use the Soroban RPC `getEvents` stream filtered by the vault contract id, or the
 team's Stellar Expert / Horizon event indexer. Link this spec from the
-[maintainer page](for-maintainers.md) and the [admin incident runbook](for-maintainers.md#admin-key-operations-runbook).
+[maintainer page](for-maintainers.md) and the [admin incident runbook](for-maintainers.md#what-happens-when).
