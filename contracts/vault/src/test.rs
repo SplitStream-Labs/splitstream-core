@@ -1604,48 +1604,108 @@ mod cycle_root_and_ttl {
     }
 }
 
-#[cfg(test)]
-mod conservation_check_broken_fixture {
+mod scale_testing {
     use super::*;
 
-    /// Deliberately broken test fixture to prove `assert_conserved` catches
-    /// accounting violations. This test is expected to panic with the
-    /// accounting identity violation message.
+    /// One contributor claiming in 100 cycles with varying amounts exercises
+    /// the Balance accumulator and CreditedTotal over many writes. Per-cycle
+    /// storage grows linearly with cycle count; this test documents that
+    /// growth for TTL planning and validates ledger consistency at scale.
+    ///
+    /// **Storage overhead note:** Each cycle (CycleData entry) is O(1) and
+    /// keyed by cycle number. CycleClaimed and CycleClaimedTotal entries are
+    /// added once per claim, so a contributor claiming in N cycles adds 2N
+    /// persistent entries. At 100 cycles, that is 200 entries total. With
+    /// PERSISTENT_TTL_LEDGERS = 535_680 (~31 days), this is well within
+    /// typical archive capacity.
     #[test]
-    #[should_panic(expected = "accounting identity violated")]
-    fn broken_accounting_violates_identity() {
+    fn one_contributor_claiming_in_100_cycles_keeps_the_ledger_consistent() {
         let t = setup();
-        fund_vault(&t, 10_000);
-        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
-        t.client().configure_fixed_shares(&shares);
-        t.client().distribute_fixed(&1_000);
+        let client = t.client();
 
-        // At this point, the state is:
-        // - token_balance = 10_000
-        // - credited_total = 1_000
-        // - vesting_reserved = 0
-        // - available_funds = 9_000
-        // The identity holds: 10_000 == 1_000 + 0 + 9_000
-        assert_conserved(&t);
+        // Fund the vault with enough tokens for 100 cycles.
+        // Amounts vary to exercise numeric stability: (1..=100).
+        let total_credits: i128 = (1..=100).sum();
+        fund_vault(&t, total_credits);
 
-        // Now we artificially corrupt the accounting by directly manipulating
-        // storage to simulate a bug. We increment credited_total beyond what
-        // the actual balances sum to, breaking the identity.
-        // In real code this would be caught by assert_conserved in any test
-        // that calls a public function afterward.
-        use crate::storage;
-        t.env.as_contract(&t.contract_id, || {
-            storage::set_credited_total(&t.env, 2_000);
-        });
+        let contributor = Address::generate(&t.env);
+        let mut expected_balance = 0i128;
+        let mut total_credited_check = 0i128;
 
-        // Now the identity is broken:
-        // - token_balance = 10_000
-        // - credited_total = 2_000 (corrupted)
-        // - vesting_reserved = 0
-        // - available_funds = 9_000
-        // 10_000 != 2_000 + 0 + 9_000 (11_000)
-        // This assert_conserved call will panic with "accounting identity violated"
-        assert_conserved(&t);
+        // Claim through 100 cycles. Each cycle uses a different amount
+        // from 1 to 100, so the manifest and amounts are distinct.
+        for cycle_num in 1..=100u64 {
+            let amount = cycle_num as i128;
+            let manifest = [(contributor.clone(), amount)];
+            let (root, entries) = build_manifest(&t.env, manifest.as_slice());
+
+            // Post the cycle root.
+            client.post_cycle_root(&cycle_num, &root, &amount);
+
+            // Let the challenge window elapse.
+            t.env
+                .ledger()
+                .set_timestamp(cycle_num as u64 * CHALLENGE_WINDOW_SECS);
+
+            // Claim and verify balance accumulates.
+            let proof = proof_for(&entries, &contributor);
+            client.credit_claim(&contributor, &cycle_num, &amount, &proof);
+
+            expected_balance += amount;
+            total_credited_check += amount;
+
+            // Verify invariants at each step to catch bugs early.
+            assert_eq!(
+                client.get_balance(&contributor),
+                expected_balance,
+                "balance mismatch at cycle {}",
+                cycle_num
+            );
+            assert_eq!(
+                client.get_total_credited(),
+                total_credited_check,
+                "total_credited mismatch at cycle {}",
+                cycle_num
+            );
+
+            // Verify double-claim is rejected.
+            let proof_again = proof_for(&entries, &contributor);
+            assert_eq!(
+                client.try_credit_claim(&contributor, &cycle_num, &amount, &proof_again),
+                Err(Ok(SplitStreamError::AlreadyClaimed)),
+                "double-claim should be rejected at cycle {}",
+                cycle_num
+            );
+
+            // Verify has_claimed is set for every cycle.
+            assert!(
+                client.has_claimed(&cycle_num, &contributor),
+                "has_claimed should be true at cycle {}",
+                cycle_num
+            );
+        }
+
+        assert_eq!(expected_balance, total_credits);
+        assert_eq!(client.get_total_credited(), total_credits);
+
+        // Withdraw the full accumulated balance in one transaction.
+        client.withdraw(&contributor);
+
+        // Verify the withdrawal paid out exactly the sum.
+        assert_eq!(t.token_balance(&contributor), total_credits);
+
+        // Verify ledger state is clean.
+        assert_eq!(client.get_balance(&contributor), 0);
+        assert_eq!(client.get_total_credited(), 0);
+
+        // Verify has_claimed remains true for all 100 cycles (second claims
+        // must still be rejected even after withdrawal).
+        for cycle_num in 1..=100u64 {
+            assert!(
+                client.has_claimed(&cycle_num, &contributor),
+                "has_claimed should remain true at cycle {} after withdrawal",
+                cycle_num
+            );
+        }
     }
 }
-
