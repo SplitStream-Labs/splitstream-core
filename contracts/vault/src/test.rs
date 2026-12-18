@@ -435,6 +435,98 @@ mod challenge_window {
             Err(Ok(SplitStreamError::CycleNotFound))
         );
     }
+
+    #[test]
+    fn backwards_timestamp_jump_keeps_claims_closed() {
+        let t = setup();
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        // Post at t=1_000_000
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        // Timestamp jumps backwards to t=800_000 (before the dispute window in absolute terms)
+        t.env.ledger().set_timestamp(800_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Even more backwards, still closed
+        t.env.ledger().set_timestamp(500_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Forward to the actual window close time: 1_000_000 + 86_400
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+    }
+
+    #[test]
+    fn replace_after_backwards_jump_keeps_original_window() {
+        let t = setup();
+        let (root1, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        let (root2, claims2) = build_manifest(&t.env, &[(t.admin.clone(), 200)]);
+        
+        // Post root at t=1_000_000
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root1, &100);
+
+        // Timestamp jumps backwards before the window would have opened
+        t.env.ledger().set_timestamp(900_000);
+        
+        // Replace works even with backwards timestamp
+        t.client().challenge_and_replace_root(&1, &root2, &200);
+        let info = t.client().get_cycle_info(&1).unwrap();
+        // posted_at is preserved from the original post, not reset
+        assert_eq!(info.posted_at, 1_000_000);
+
+        // The window still closes at the original time: 1_000_000 + 86_400
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &200, proof_for(&claims2, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 200);
+    }
+
+    #[test]
+    fn sweep_timelock_unaffected_by_backwards_timestamp_jump() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        
+        // Request sweep at t=1_000_000
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &2_500);
+
+        // Timestamp jumps backwards before the timelock would expire
+        t.env.ledger().set_timestamp(800_000);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Even more backwards, still not ready
+        t.env.ledger().set_timestamp(500_000);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Forward to the actual timelock expiration: 1_000_000 + 259_200 (72h)
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_500);
+    }
 }
 mod fixed_vesting_sweep {
     use super::*;
