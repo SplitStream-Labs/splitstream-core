@@ -55,4 +55,6 @@ pub enum SplitStreamError {
     CycleRetired = 23,
     /// The cycle is still inside the retirement grace period.
     RetirementGracePeriodActive = 24,
+    /// The fixed-share list repeats a recipient address.
+    DuplicateRecipient = 25,
 }

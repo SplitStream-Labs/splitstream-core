@@ -97,6 +97,9 @@ nav:
       - Contributing: core/contributing.md
       - Upgrades: core/upgrades.md
       - Security scanning: core/security-scanning.md
+      - Audit readiness: core/audit-readiness.md
+      - Monitoring: core/monitoring.md
+      - Security: core/security.md
       - FAQ: core/faq.md
       - Glossary: core/glossary.md
       - Architecture decision records:

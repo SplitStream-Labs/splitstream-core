@@ -54,6 +54,8 @@ pub enum DataKey {
     CycleRetired(u64),
     /// Configured sweep timelock in seconds — instance storage.
     SweepTimelock,
+    /// Minimum deposit in token units — instance storage (default 0).
+    MinDeposit,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -75,6 +77,17 @@ pub fn bump_persistent(env: &Env, key: &DataKey) {
     env.storage()
         .persistent()
         .extend_ttl(key, PERSISTENT_TTL_LEDGERS, PERSISTENT_TTL_LEDGERS);
+}
+
+pub fn get_min_deposit(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get::<DataKey, i128>(&DataKey::MinDeposit)
+        .unwrap_or(0)
+}
+
+pub fn set_min_deposit(env: &Env, amount: i128) {
+    env.storage().instance().set(&DataKey::MinDeposit, &amount);
 }
 
 /// Current storage schema version written by `initialize`.
