@@ -1171,7 +1171,13 @@ mod auth {
         assert!(client.try_post_cycle_root(&1, &root, &1_000).is_err());
 
         // New oracle key can post an unposted cycle immediately.
-        mock_one(&env, &contract_id, &new_oracle, "post_cycle_root", post_args);
+        mock_one(
+            &env,
+            &contract_id,
+            &new_oracle,
+            "post_cycle_root",
+            post_args,
+        );
         client.post_cycle_root(&1, &root, &1_000);
 
         // Same for distribute_fixed: old key rejected, new key accepted.
@@ -1543,7 +1549,6 @@ mod auth {
     }
 }
 
-<<<<<<< HEAD
 mod metadata {
     use super::*;
     use crate::storage::INSTANCE_TTL_LEDGERS;
@@ -1860,8 +1865,9 @@ mod admin_transfer {
     use soroban_sdk::testutils::storage::Persistent as _;
 
     fn admin_in_storage(t: &TestEnv) -> Address {
-        t.env
-            .as_contract(&t.contract_id, || crate::storage::get_admin(&t.env).unwrap())
+        t.env.as_contract(&t.contract_id, || {
+            crate::storage::get_admin(&t.env).unwrap()
+        })
     }
 
     fn pending_in_storage(t: &TestEnv) -> Option<Address> {
@@ -1926,11 +1932,9 @@ mod admin_transfer {
         );
         assert_eq!(admin_in_storage(&t), new_admin);
         assert_eq!(pending_in_storage(&t), None);
-        let has_pending = t
-            .env
-            .as_contract(&t.contract_id, || {
-                t.env.storage().persistent().has(&DataKey::PendingAdmin)
-            });
+        let has_pending = t.env.as_contract(&t.contract_id, || {
+            t.env.storage().persistent().has(&DataKey::PendingAdmin)
+        });
         assert!(!has_pending);
         // Nothing left to accept.
         assert_eq!(
@@ -1982,81 +1986,6 @@ mod admin_transfer {
     }
 }
 
-mod version {
-    use super::*;
-    use crate::storage::DataKey;
-    use crate::CONTRACT_VERSION;
-
-    /// Pack a semantic version the same way `CONTRACT_VERSION` is packed.
-    fn pack(major: u32, minor: u32, patch: u32) -> u32 {
-        (major << 16) | (minor << 8) | patch
-    }
-
-    /// Parse `CARGO_PKG_VERSION` (`major.minor.patch`) from the crate manifest
-    /// and pack it. Any drift from `Cargo.toml` fails this test.
-    fn cargo_manifest_version() -> u32 {
-        let raw = env!("CARGO_PKG_VERSION");
-        let parts: std::vec::Vec<u32> = raw
-            .split('.')
-            .map(|part| part.parse::<u32>().expect("semver component is numeric"))
-            .collect();
-        assert_eq!(parts.len(), 3, "Cargo.toml version must be major.minor.patch");
-        pack(parts[0], parts[1], parts[2])
-    }
-
-    #[test]
-    fn get_version_returns_the_contract_constant() {
-        let t = setup();
-        // 0.1.0 packed as major << 16 | minor << 8 | patch.
-        assert_eq!(t.client().get_version(), 256);
-        assert_eq!(t.client().get_version(), CONTRACT_VERSION);
-    }
-
-    #[test]
-    fn contract_version_matches_cargo_toml() {
-        assert_eq!(
-            CONTRACT_VERSION,
-            cargo_manifest_version(),
-            "CONTRACT_VERSION must be bumped in the same commit as the \
-             Cargo.toml version (and any ABI change)"
-        );
-    }
-
-    #[test]
-    fn get_version_is_read_only_no_storage_write_no_ttl_bump_no_event() {
-        let t = setup();
-        let instance_ttl = || {
-            t.env
-                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
-        };
-        let has_persistent = |key: &DataKey| {
-            t.env.as_contract(&t.contract_id, || {
-                t.env.storage().persistent().has(key)
-            })
-        };
-        let instance_before = instance_ttl();
-        let sweep_before = has_persistent(&DataKey::SweepRequest);
-        assert_eq!(t.client().get_version(), CONTRACT_VERSION);
-
-        // No instance TTL bump, no event, and no persistent entry written.
-        assert_eq!(instance_ttl(), instance_before);
-        assert_eq!(
-            t.env
-                .events()
-                .all()
-                .filter_by_contract(&t.contract_id)
-                .events()
-                .len(),
-            0
-        );
-        assert_eq!(
-            has_persistent(&DataKey::SweepRequest),
-            sweep_before
-        );
-        assert!(!has_persistent(&DataKey::PendingAdmin));
-    }
-}
-
 mod sweep_view {
     use super::*;
     use crate::storage::DataKey;
@@ -2088,7 +2017,10 @@ mod sweep_view {
         );
         // ready_at is derived from the stored timestamp: requested_at + 72h.
         assert_eq!(request.ready_at(), 1_000_000 + SWEEP_TIMELOCK_SECS);
-        assert_eq!(t.client().try_execute_sweep(), Err(Ok(SplitStreamError::SweepNotReady)));
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
         t.env
             .ledger()
             .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
@@ -2125,10 +2057,7 @@ mod sweep_view {
         };
         let sweep_ttl = || {
             t.env.as_contract(&t.contract_id, || {
-                t.env
-                    .storage()
-                    .persistent()
-                    .get_ttl(&DataKey::SweepRequest)
+                t.env.storage().persistent().get_ttl(&DataKey::SweepRequest)
             })
         };
         let (instance_before, sweep_before) = (instance_ttl(), sweep_ttl());

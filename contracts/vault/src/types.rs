@@ -62,11 +62,6 @@ pub struct SweepRequestData {
 }
 
 /// Semantic contract version, packed as `major << 16 | minor << 8 | patch`.
-/// Must match `Cargo.toml`'s `version` (enforced by the `version` tests) and
-/// be bumped in the same commit as any ABI change — see the release checklist
-/// in `docs/for-maintainers.md`. Version `0.1.0` packs to `0x0001_00` (256).
-pub const CONTRACT_VERSION: u32 = 0x00_01_00;
-
 /// Frozen event topic names (part of the cross-repo ABI). Every emit site and
 /// test uses these constants so a typo cannot silently change the topic.
 pub const EVENT_INITIALIZED: &str = "initialized";

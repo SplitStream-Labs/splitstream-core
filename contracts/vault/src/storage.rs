@@ -48,6 +48,12 @@ pub enum DataKey {
     Vesting(Address),
     /// Pending sweep request — persistent storage (see module docs).
     SweepRequest,
+    /// Schema version of this deployment — instance storage.
+    SchemaVersion,
+    /// True once a cycle has been retired — persistent storage.
+    CycleRetired(u64),
+    /// Configured sweep timelock in seconds — instance storage.
+    SweepTimelock,
     /// Minimum deposit in token units — instance storage (default 0).
     MinDeposit,
     /// Pending admin from a two-step handover — persistent storage.
