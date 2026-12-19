@@ -98,6 +98,17 @@ pub(crate) fn execute_sweep(env: &Env) -> Result<(), SplitStreamError> {
     Ok(())
 }
 
+/// Earliest ledger timestamp at which the pending sweep can execute, or
+/// `None` when no sweep request is pending. Uses the timelock captured when
+/// the request was made (`SweepRequestData::ready_at`), so a later
+/// `set_sweep_timelock` never changes the answer for a pending request.
+/// Read-only: no storage writes and no TTL bump.
+pub(crate) fn get_next_sweep_at(env: &Env) -> Option<u64> {
+    storage::get_sweep_request(env)
+        .ok()
+        .map(|request| request.ready_at())
+}
+
 /// Update the sweep timelock (admin-gated). Values below the 24-hour floor
 /// are rejected with `SweepTimelockTooShort`. Only requests made after the
 /// change use the new value: a pending request keeps the timelock captured at

@@ -96,6 +96,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`0x0000_0100` for `0.1.0`), backed by the public `CONTRACT_VERSION_*`
   constants that mirror `contracts/vault/Cargo.toml`. It performs no storage
   write, emits no event and does not bump TTLs.
+- Read-only view `get_next_sweep_at()` returns
+  `Some(requested_at + timelock_secs)` (the timelock captured in the request,
+  via `SweepRequestData::ready_at()`) while a sweep request is pending
+  and `None` otherwise (never requested, cancelled or executed).
+- Incident switch `set_deposits_paused(bool)`: admin-only, emits
+  `deposits_paused_changed`. While paused, `deposit` fails with the new
+  `DepositsPaused` (27) error while claims, withdrawals, vesting and sweeps
+  keep working. The flag lives in instance storage and the `SECURITY.md`
+  incident runbook references it.
+- `vesting_created` now carries `previous_claimed` in its topic fields (`0` on
+  first creation, the preserved claimed amount on re-creation); the topic name
+  is unchanged.
+- `fixed_shares_configured` now carries the recipient count and total bps
+  (both computed from the validated list) instead of the share list payload;
+  a rejected configuration emits nothing.
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle

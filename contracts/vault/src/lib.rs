@@ -107,10 +107,14 @@ impl SplitStreamVault {
     }
 
     /// Deposit pooled funds into the vault from `from` via the token contract.
+    /// Rejected with `DepositsPaused` while the admin pause switch is on.
     pub fn deposit(env: Env, from: Address, amount: i128) -> Result<(), SplitStreamError> {
         let token = storage::get_token(&env)?;
         from.require_auth();
         storage::bump_instance(&env);
+        if storage::get_deposits_paused(&env) {
+            return Err(SplitStreamError::DepositsPaused);
+        }
         if amount <= 0 || amount < storage::get_min_deposit(&env) {
             return Err(SplitStreamError::InvalidAmount);
         }
@@ -310,6 +314,22 @@ impl SplitStreamVault {
     /// existed.
     pub fn cancel_sweep(env: Env) -> Result<(), SplitStreamError> {
         sweep::cancel_sweep(&env)
+    }
+
+    /// Pause or resume new deposits (admin-gated incident switch). While
+    /// paused, `deposit` fails with `DepositsPaused`; claims, withdrawals,
+    /// vesting and sweeps keep working. Emits `deposits_paused_changed`.
+    pub fn set_deposits_paused(env: Env, paused: bool) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+        storage::set_deposits_paused(&env, paused);
+
+        env.events().publish(
+            (Symbol::new(&env, EVENT_DEPOSITS_PAUSED_CHANGED), paused),
+            (),
+        );
+        Ok(())
     }
 
     /// Admin-only, idempotent schema migration. Rejects a stored version newer
@@ -630,5 +650,13 @@ impl SplitStreamVault {
     /// and no event.
     pub fn get_version(_env: Env) -> u32 {
         CONTRACT_VERSION
+    }
+
+    /// Earliest ledger timestamp at which the pending sweep can execute
+    /// (`requested_at + SWEEP_TIMELOCK_SECS`), or `None` when no request is
+    /// pending (never requested, cancelled, or executed). Read-only: no
+    /// storage writes and no TTL bump.
+    pub fn get_next_sweep_at(env: Env) -> Option<u64> {
+        sweep::get_next_sweep_at(&env)
     }
 }

@@ -61,6 +61,8 @@ pub enum DataKey {
     MinDeposit,
     /// Pending admin for a two-step handover — persistent storage.
     PendingAdmin,
+    /// Deposit pause switch for incident response — instance storage.
+    DepositsPaused,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -376,6 +378,21 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
         .persistent()
         .set(&DataKey::SweepRequest, request);
     bump_persistent(env, &DataKey::SweepRequest);
+}
+
+/// Whether new deposits are paused (incident switch); false until set.
+pub fn get_deposits_paused(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get::<DataKey, bool>(&DataKey::DepositsPaused)
+        .unwrap_or(false)
+}
+
+/// Set the deposit pause switch in instance storage.
+pub fn set_deposits_paused(env: &Env, paused: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::DepositsPaused, &paused);
 }
 
 /// Configured sweep timelock in seconds. Defaults to `SWEEP_TIMELOCK_SECS`

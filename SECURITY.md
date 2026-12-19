@@ -163,6 +163,33 @@ boundaries:
 - The challenge window and sweep timelock are measured in ledger **timestamps**
   (seconds), not ledger sequence numbers, per the spec.
 
+## Incident response
+
+If funds may be at risk — a leaked or suspected-compromised admin or oracle
+key, an unexpected sweep request, or a suspicious deposit flow — follow this
+runbook. The maintainer-facing commands are documented in
+[docs/for-maintainers.md](docs/for-maintainers.md).
+
+1. **Pause new deposits.** The admin calls `set_deposits_paused(true)`. The call
+   is admin-only, bumps the instance TTL and emits `deposits_paused_changed`.
+   While paused, `deposit` returns the `DepositsPaused` (27) error and no new
+   tokens enter the vault. Claims, withdrawals, vesting and sweeps continue to
+   work, so honest contributors can still exit. The flag lives in instance
+   storage and survives TTL bumps.
+2. **Cancel any unexpected sweep.** `cancel_sweep()` clears a pending sweep
+   request; it is idempotent. `execute_sweep` is already gated by the 72-hour
+   timelock and the free-funds cap, so cancellation buys time to investigate.
+3. **Contain the keys.** Rotate any off-chain keys or CI secrets that could
+   have leaked. Note that the contract stores `Admin` and `Oracle` once in
+   `initialize` and has no on-chain rotation function; a compromised key
+   requires a redeployment and migration plan.
+4. **Review and recover.** Inspect `get_next_sweep_at`, `get_available_funds`
+   and `get_total_credited` to confirm no pending sweep or unexpected liability
+   remains, then call `set_deposits_paused(false)` to restore deposits once the
+   incident is resolved.
+
+See also [recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
+
 ## Secret scanning
 
 gitleaks runs on push and pull requests via `.github/workflows/security.yml`.
