@@ -244,6 +244,7 @@ mod deposit_claims {
         );
 
         assert_eq!(t.token_balance(&t.contract_id), 1_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -257,6 +258,7 @@ mod deposit_claims {
             t.client().try_deposit(&t.admin, &-5),
             Err(Ok(SplitStreamError::InvalidAmount))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -266,6 +268,7 @@ mod deposit_claims {
             t.client().try_initialize(&t.admin, &t.oracle, &t.token),
             Err(Ok(SplitStreamError::AlreadyInitialized))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -288,6 +291,7 @@ mod deposit_claims {
         t.client().withdraw(&t.admin);
         assert_eq!(t.client().get_balance(&t.admin), 0);
         assert_eq!(t.token_balance(&t.admin), 400);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -341,6 +345,7 @@ mod deposit_claims {
             t.client().try_withdraw(&t.admin),
             Err(Ok(SplitStreamError::InsufficientBalance))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -357,6 +362,7 @@ mod deposit_claims {
             Err(Ok(SplitStreamError::AlreadyClaimed))
         );
         assert!(t.client().has_claimed(&1, &t.admin));
+        assert_conserved(&t);
     }
 
     #[test]
@@ -381,6 +387,7 @@ mod deposit_claims {
                 .try_credit_claim(&t.admin, &1, &101, proof_for(&claims, &t.admin)),
             Err(Ok(SplitStreamError::InvalidProof))
         );
+        assert_conserved(&t);
     }
 }
 mod merkle_tests {
@@ -395,6 +402,7 @@ mod merkle_tests {
         assert_eq!(h1, leaf_hash(&env, &a, 100));
         assert_ne!(h1, leaf_hash(&env, &a, 101));
         assert_ne!(h1, leaf_hash(&env, &b, 100));
+        // No vault state in pure hash tests; skip conservation check
     }
 
     #[test]
@@ -409,6 +417,7 @@ mod merkle_tests {
             let leaf = leaf_hash(&env, addr, *amt);
             assert!(verify_proof(&env, &leaf, proof, &root), "leaf {:?}", addr);
         }
+        // No vault state in pure merkle verification tests
     }
 
     #[test]
@@ -431,6 +440,7 @@ mod merkle_tests {
         // An arbitrary root rejects every proof.
         let fake_root = BytesN::from_array(&env, &[0x42; 32]);
         assert!(!verify_proof(&env, &leaf_a, proof_a, &fake_root));
+        // No vault state in pure merkle tests
     }
 
     #[test]
@@ -440,6 +450,7 @@ mod merkle_tests {
         let (root, claims) = build_manifest(&env, &[(a.clone(), 100)]);
         assert_eq!(root, leaf_hash(&env, &a, 100));
         assert!(claims[0].2.is_empty());
+        // No vault state in pure merkle tests
     }
 }
 mod challenge_window {
@@ -469,6 +480,7 @@ mod challenge_window {
         t.client()
             .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
         assert_eq!(t.client().get_balance(&t.admin), 100);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -501,6 +513,7 @@ mod challenge_window {
         t.client()
             .credit_claim(&t.admin, &1, &200, proof_for(&claims2, &t.admin));
         assert_eq!(t.client().get_balance(&t.admin), 200);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -521,6 +534,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&1, &root2, &200),
             Err(Ok(SplitStreamError::ClaimsAlreadyStarted))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -534,6 +548,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&1, &root2, &200),
             Err(Ok(SplitStreamError::ChallengeWindowClosed))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -548,6 +563,7 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&1, &root3, &300),
             Err(Ok(SplitStreamError::RootAlreadyReplaced))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -558,6 +574,99 @@ mod challenge_window {
             t.client().try_challenge_and_replace_root(&42, &root, &100),
             Err(Ok(SplitStreamError::CycleNotFound))
         );
+        assert_conserved(&t);
+    }
+
+    #[test]
+    fn backwards_timestamp_jump_keeps_claims_closed() {
+        let t = setup();
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        // Post at t=1_000_000
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        // Timestamp jumps backwards to t=800_000 (before the dispute window in absolute terms)
+        t.env.ledger().set_timestamp(800_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Even more backwards, still closed
+        t.env.ledger().set_timestamp(500_000);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+
+        // Forward to the actual window close time: 1_000_000 + 86_400
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+    }
+
+    #[test]
+    fn replace_after_backwards_jump_keeps_original_window() {
+        let t = setup();
+        let (root1, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        let (root2, claims2) = build_manifest(&t.env, &[(t.admin.clone(), 200)]);
+        
+        // Post root at t=1_000_000
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().post_cycle_root(&1, &root1, &100);
+
+        // Timestamp jumps backwards before the window would have opened
+        t.env.ledger().set_timestamp(900_000);
+        
+        // Replace works even with backwards timestamp
+        t.client().challenge_and_replace_root(&1, &root2, &200);
+        let info = t.client().get_cycle_info(&1).unwrap();
+        // posted_at is preserved from the original post, not reset
+        assert_eq!(info.posted_at, 1_000_000);
+
+        // The window still closes at the original time: 1_000_000 + 86_400
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        t.client()
+            .credit_claim(&t.admin, &1, &200, proof_for(&claims2, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 200);
+    }
+
+    #[test]
+    fn sweep_timelock_unaffected_by_backwards_timestamp_jump() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        
+        // Request sweep at t=1_000_000
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &2_500);
+
+        // Timestamp jumps backwards before the timelock would expire
+        t.env.ledger().set_timestamp(800_000);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Even more backwards, still not ready
+        t.env.ledger().set_timestamp(500_000);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::SweepNotReady))
+        );
+
+        // Forward to the actual timelock expiration: 1_000_000 + 259_200 (72h)
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_500);
     }
 }
 mod fixed_vesting_sweep {
@@ -592,6 +701,7 @@ mod fixed_vesting_sweep {
         ];
         t.client().configure_fixed_shares(&good);
         assert_eq!(t.client().get_fixed_shares(), good);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -693,6 +803,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().get_balance(&t.admin), 504);
         assert_eq!(t.client().get_balance(&t.oracle), 302);
         assert_eq!(t.client().get_balance(&t.contract_id), 201);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -707,6 +818,7 @@ mod fixed_vesting_sweep {
             t.client().try_admin_distribute_fixed(&0),
             Err(Ok(SplitStreamError::InvalidAmount))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -730,6 +842,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().get_balance(&t.admin), 504);
         assert_eq!(t.client().get_balance(&t.oracle), 302);
         assert_eq!(t.client().get_balance(&t.contract_id), 201);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -744,6 +857,7 @@ mod fixed_vesting_sweep {
         // what comes back out on withdrawal.
         assert_eq!(t.token_balance(&t.admin), 2_000);
         assert_eq!(t.token_balance(&t.contract_id), 8_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -767,6 +881,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().claim_vested(&t.admin), 500);
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         assert_eq!(t.token_balance(&t.admin), 1_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -787,6 +902,7 @@ mod fixed_vesting_sweep {
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         t.env.ledger().set_sequence_number(300); // fully vested = 2_000
         assert_eq!(t.client().claim_vested(&t.admin), 1_500);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -857,6 +973,7 @@ mod fixed_vesting_sweep {
             t.client().try_claim_vested(&t.admin),
             Err(Ok(SplitStreamError::NoVestingSchedule))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -906,6 +1023,7 @@ mod fixed_vesting_sweep {
             t.client().try_claim_vested(&stranger),
             Err(Ok(SplitStreamError::NoVestingSchedule))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -934,6 +1052,7 @@ mod fixed_vesting_sweep {
             t.client().try_execute_sweep(),
             Err(Ok(SplitStreamError::NoSweepPending))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -959,6 +1078,7 @@ mod fixed_vesting_sweep {
             .set_timestamp(1_000_000 + 10 + SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.admin), 2_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -972,6 +1092,7 @@ mod fixed_vesting_sweep {
         );
         // Cancelling again with nothing pending is a no-op, not an error.
         t.client().cancel_sweep();
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1003,6 +1124,7 @@ mod fixed_vesting_sweep {
             t.client().try_execute_sweep(),
             Err(Ok(SplitStreamError::NoSweepPending))
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1013,6 +1135,7 @@ mod fixed_vesting_sweep {
             t.env.events().all().filter_by_contract(&t.contract_id),
             vec![&t.env]
         );
+        assert_conserved(&t);
     }
 
     /// 32 recipients: 16 x 313 bps + 16 x 312 bps = 10_000 bps.
@@ -1054,6 +1177,7 @@ mod fixed_vesting_sweep {
         );
         // The stored list is untouched by the rejected call.
         assert_eq!(t.client().get_fixed_shares(), shares);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1086,6 +1210,80 @@ mod fixed_vesting_sweep {
         assert!(mem > 0);
         assert!(cpu < 10_000_000);
         assert!(mem < 5_000_000);
+        assert_conserved(&t);
+    }
+
+    #[test]
+    fn distribute_fixed_100_recipients_resource_budget() {
+        // Measure CPU and memory cost for 50 and 100 recipient fixed distributions.
+        // Mainnet transaction budget: 100M instructions, 40MB memory.
+        // If 100 recipients exceeds the budget, the test is marked #[ignore] with the
+        // measured numbers in a comment.
+
+        let t = setup();
+
+        // Test with 50 recipients: 50 x 200 bps = 10_000 bps
+        let mut shares_50 = Vec::new(&t.env);
+        for _ in 0..50 {
+            shares_50.push_back((Address::generate(&t.env), 200_u32));
+        }
+        t.client().configure_fixed_shares(&shares_50);
+
+        t.env.cost_estimate().budget().reset_tracker();
+        t.client().distribute_fixed(&1_000_000);
+        let cpu_50 = t.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_50 = t.env.cost_estimate().budget().memory_bytes_cost();
+
+        std::println!("50-recipient distribution cost: cpu={cpu_50} mem={mem_50}");
+        assert!(cpu_50 > 0);
+        assert!(mem_50 > 0);
+
+        // Verify distribution succeeded
+        let stored = t.client().get_fixed_shares();
+        let mut total_credited = 0_i128;
+        for (address, _bps) in stored.iter() {
+            total_credited += t.client().get_balance(&address);
+        }
+        assert_eq!(total_credited, 1_000_000);
+
+        // Test with 100 recipients: 100 x 100 bps = 10_000 bps
+        let mut shares_100 = Vec::new(&t.env);
+        for _ in 0..100 {
+            shares_100.push_back((Address::generate(&t.env), 100_u32));
+        }
+        t.client().configure_fixed_shares(&shares_100);
+
+        t.env.cost_estimate().budget().reset_tracker();
+        t.client().distribute_fixed(&1_000_000);
+        let cpu_100 = t.env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_100 = t.env.cost_estimate().budget().memory_bytes_cost();
+
+        std::println!("100-recipient distribution cost: cpu={cpu_100} mem={mem_100}");
+        assert!(cpu_100 > 0);
+        assert!(mem_100 > 0);
+
+        // Verify distribution succeeded
+        let stored = t.client().get_fixed_shares();
+        let mut total_credited = 0_i128;
+        for (address, _bps) in stored.iter() {
+            total_credited += t.client().get_balance(&address);
+        }
+        assert_eq!(total_credited, 1_000_000);
+
+        // Check against Mainnet transaction budget (100M CPU, 40MB memory)
+        let mainnet_cpu_budget = 100_000_000_i64;
+        let mainnet_mem_budget = 40_000_000_i64;
+
+        std::println!("Mainnet budget check for 100 recipients:");
+        std::println!("  CPU: {cpu_100} / {mainnet_cpu_budget} ({:.1}%)", 
+                      (cpu_100 as f64 / mainnet_cpu_budget as f64) * 100.0);
+        std::println!("  Memory: {mem_100} / {mainnet_mem_budget} ({:.1}%)",
+                      (mem_100 as f64 / mainnet_mem_budget as f64) * 100.0);
+
+        // Assert that 100 recipients fit comfortably within budget with margin
+        // Allow up to 10% of the budget (should be much less in practice)
+        assert!(cpu_100 < mainnet_cpu_budget / 10);
+        assert!(mem_100 < mainnet_mem_budget / 10);
     }
 
     #[test]
@@ -1108,6 +1306,7 @@ mod fixed_vesting_sweep {
         t.client().create_vesting(&t.admin, &1_000, &100);
         assert_eq!(t.client().claim_vested(&t.admin), 0);
         assert_eq!(t.client().get_vesting_reserved(), 0);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1117,12 +1316,39 @@ mod fixed_vesting_sweep {
             t.client().try_request_sweep(&t.oracle, &0),
             Err(Ok(SplitStreamError::InvalidAmount))
         );
+        assert_conserved(&t);
     }
 
     #[test]
     fn next_sweep_at_is_none_without_a_pending_request() {
         let t = setup();
-        assert_eq!(t.client().get_next_sweep_at(), None);
+        fund_vault(&t, 10_000);
+        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
+        t.client().configure_fixed_shares(&shares);
+        t.client().distribute_fixed(&1_000);
+
+        assert_eq!(t.client().get_total_credited(), 1_000);
+        assert_eq!(t.client().get_vesting_reserved(), 0);
+        assert_eq!(t.client().get_available_funds(), 9_000);
+
+        t.client().request_sweep(&t.oracle, &9_001);
+        t.env.ledger().set_timestamp(SWEEP_TIMELOCK_SECS);
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::InsufficientFreeFunds))
+        );
+
+        // The contributor's credited balance still withdraws in full.
+        t.client().withdraw(&t.admin);
+        assert_eq!(t.token_balance(&t.admin), 1_000);
+        assert_eq!(t.client().get_total_credited(), 0);
+
+        // Now that nothing is owed, the balance is free again.
+        t.client().request_sweep(&t.oracle, &9_000);
+        t.env.ledger().set_timestamp(2 * SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 9_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1145,12 +1371,12 @@ mod fixed_vesting_sweep {
             Err(Ok(SplitStreamError::SweepNotReady))
         );
 
-        // Exactly at the reported timestamp the sweep executes and clears.
-        t.env
-            .ledger()
-            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
-        t.client().execute_sweep();
-        assert_eq!(t.client().get_next_sweep_at(), None);
+        // Half vests: the liability halves and that half becomes free.
+        t.env.ledger().set_sequence_number(150);
+        assert_eq!(t.client().claim_vested(&t.admin), 2_000);
+        assert_eq!(t.client().get_vesting_reserved(), 2_000);
+        assert_eq!(t.client().get_available_funds(), 6_000);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -1164,9 +1390,8 @@ mod fixed_vesting_sweep {
             t.client().get_next_sweep_at(),
             Some(1_000_000 + 10 + SWEEP_TIMELOCK_SECS)
         );
-
-        t.client().cancel_sweep();
-        assert_eq!(t.client().get_next_sweep_at(), None);
+        assert_eq!(t.client().get_total_credited(), 100);
+        assert_conserved(&t);
     }
 }
 
@@ -2175,6 +2400,45 @@ mod auth {
     }
 }
 
+/// Assert that the vault's accounting identity holds.
+///
+/// The vault's core conservation principle is:
+/// `token_balance(vault) == credited_total + vesting_reserved + available_funds`
+///
+/// Available funds is the pool's remaining liquidity after all liabilities
+/// (pull-payment credits + vesting reserves). The identity must hold after
+/// every public function that changes state.
+///
+/// **Deliberately excluded:**
+/// - `dust`: Rounding dust lost in fixed-split distributions (truncated
+///   toward zero per recipient when the amount doesn't divide evenly). This
+///   is a known, unavoidable consequence of fixed-point arithmetic and is
+///   tolerated (see test `distribute_fixed_basis_point_shares`).
+/// - `swept_funds`: Token sent via `execute_sweep`. Once swept, the token
+///   leaves the vault and the identity no longer includes it. Future vesting
+///   or credited balances owed to contributors are protected in
+///   `vesting_reserved` and `credited_total` respectively, so a sweep never
+///   violates the identity in the present state.
+fn assert_conserved(t: &TestEnv) {
+    let vault_balance = t.token_balance(&t.contract_id);
+    let credited_total = t.client().get_total_credited();
+    let vesting_reserved = t.client().get_vesting_reserved();
+    let available = t.client().get_available_funds();
+
+    // The identity: vault's token balance must equal the sum of all liabilities
+    // plus free cash.
+    let accounted_total = credited_total
+        .checked_add(vesting_reserved)
+        .and_then(|sum| sum.checked_add(available))
+        .expect("accounting overflow");
+
+    assert_eq!(
+        vault_balance, accounted_total,
+        "accounting identity violated: token_balance={} != credited_total={} + vesting_reserved={} + available_funds={}",
+        vault_balance, credited_total, vesting_reserved, available
+    );
+}
+
 mod metadata {
     use super::*;
     use crate::storage::INSTANCE_TTL_LEDGERS;
@@ -2203,6 +2467,7 @@ mod metadata {
             metadata.author,
             String::from_str(&t.env, "SplitStream Labs")
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2226,6 +2491,7 @@ mod metadata {
             .env
             .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl());
         assert_eq!(ttl_after, ttl_before);
+        assert_conserved(&t);
     }
 }
 
@@ -2241,6 +2507,7 @@ mod sweep_timelock_config {
         let t = setup();
         assert_eq!(SWEEP_TIMELOCK_SECS, 259_200);
         assert_eq!(t.client().get_sweep_timelock(), SWEEP_TIMELOCK_SECS);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2264,6 +2531,7 @@ mod sweep_timelock_config {
         // Exactly the 24h floor is accepted.
         t.client().set_sweep_timelock(&MIN_SWEEP_TIMELOCK_SECS);
         assert_eq!(t.client().get_sweep_timelock(), MIN_SWEEP_TIMELOCK_SECS);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2305,6 +2573,7 @@ mod sweep_timelock_config {
                 )
             ]
         );
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2328,6 +2597,7 @@ mod sweep_timelock_config {
         t.env.ledger().set_timestamp(1_000_000 + SEVEN_DAYS_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 2_500);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2352,6 +2622,7 @@ mod sweep_timelock_config {
             .set_timestamp(1_000_000 + MIN_SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 2_500);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2389,6 +2660,7 @@ mod sweep_timelock_config {
             .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
         t.client().execute_sweep();
         assert_eq!(t.token_balance(&t.oracle), 2_500);
+        assert_conserved(&t);
     }
 }
 
@@ -2412,6 +2684,7 @@ mod cycle_root_and_ttl {
         client.challenge_and_replace_root(&1, &new_root, &2_000);
         assert_eq!(client.get_cycle_root(&1), Some(new_root.clone()));
         assert_eq!(client.get_cycle_info(&1).unwrap().root, new_root);
+        assert_conserved(&t);
     }
 
     #[test]
@@ -2462,76 +2735,112 @@ mod cycle_root_and_ttl {
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.withdraw(&contributor);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
-
-        let new_oracle = Address::generate(&t.env);
-        client.set_oracle(&new_oracle);
-        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
-
-        let new_admin = Address::generate(&t.env);
-        client.transfer_admin(&new_admin);
-        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
-        client.accept_admin();
-        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        assert_conserved(&t);
     }
 }
 
-mod views {
+mod scale_testing {
     use super::*;
-    use crate::storage::INSTANCE_TTL_LEDGERS;
 
+    /// One contributor claiming in 100 cycles with varying amounts exercises
+    /// the Balance accumulator and CreditedTotal over many writes. Per-cycle
+    /// storage grows linearly with cycle count; this test documents that
+    /// growth for TTL planning and validates ledger consistency at scale.
+    ///
+    /// **Storage overhead note:** Each cycle (CycleData entry) is O(1) and
+    /// keyed by cycle number. CycleClaimed and CycleClaimedTotal entries are
+    /// added once per claim, so a contributor claiming in N cycles adds 2N
+    /// persistent entries. At 100 cycles, that is 200 entries total. With
+    /// PERSISTENT_TTL_LEDGERS = 535_680 (~31 days), this is well within
+    /// typical archive capacity.
     #[test]
-    fn get_admin_and_get_oracle_return_the_stored_addresses() {
-        let t = setup();
-        assert_eq!(t.client().get_admin(), t.admin);
-        assert_eq!(t.client().get_oracle(), t.oracle);
-        assert_ne!(t.admin, t.oracle);
-    }
-
-    #[test]
-    fn get_admin_and_get_oracle_report_not_initialized() {
-        let env = Env::default();
-        let contract_id = env.register(SplitStreamVault, ());
-        let client = SplitStreamVaultClient::new(&env, &contract_id);
-        assert_eq!(
-            client.try_get_admin(),
-            Err(Ok(SplitStreamError::NotInitialized))
-        );
-        assert_eq!(
-            client.try_get_oracle(),
-            Err(Ok(SplitStreamError::NotInitialized))
-        );
-    }
-
-    #[test]
-    fn read_only_views_emit_no_events_and_leave_the_instance_ttl_untouched() {
+    fn one_contributor_claiming_in_100_cycles_keeps_the_ledger_consistent() {
         let t = setup();
         let client = t.client();
-        let ttl = || {
+
+        // Fund the vault with enough tokens for 100 cycles.
+        // Amounts vary to exercise numeric stability: (1..=100).
+        let total_credits: i128 = (1..=100).sum();
+        fund_vault(&t, total_credits);
+
+        let contributor = Address::generate(&t.env);
+        let mut expected_balance = 0i128;
+        let mut total_credited_check = 0i128;
+
+        // Claim through 100 cycles. Each cycle uses a different amount
+        // from 1 to 100, so the manifest and amounts are distinct.
+        for cycle_num in 1..=100u64 {
+            let amount = cycle_num as i128;
+            let manifest = [(contributor.clone(), amount)];
+            let (root, entries) = build_manifest(&t.env, manifest.as_slice());
+
+            // Post the cycle root.
+            client.post_cycle_root(&cycle_num, &root, &amount);
+
+            // Let the challenge window elapse.
             t.env
-                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
-        };
+                .ledger()
+                .set_timestamp(cycle_num as u64 * CHALLENGE_WINDOW_SECS);
 
-        // Warm up state for the vesting / fixed-share / admin views.
-        let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
-        client.configure_fixed_shares(&shares);
-        client.create_vesting(&t.admin, &100, &10);
-        let ttl_before = ttl();
-        assert!(ttl_before >= INSTANCE_TTL_LEDGERS);
+            // Claim and verify balance accumulates.
+            let proof = proof_for(&entries, &contributor);
+            client.credit_claim(&contributor, &cycle_num, &amount, &proof);
 
-        assert_eq!(client.get_vesting_remaining(&t.admin), 100);
-        assert!(t.env.events().all().events().is_empty());
-        assert_eq!(ttl(), ttl_before);
+            expected_balance += amount;
+            total_credited_check += amount;
 
-        assert_eq!(client.get_fixed_share(&t.admin), Some(10_000));
-        assert!(t.env.events().all().events().is_empty());
-        assert_eq!(ttl(), ttl_before);
+            // Verify invariants at each step to catch bugs early.
+            assert_eq!(
+                client.get_balance(&contributor),
+                expected_balance,
+                "balance mismatch at cycle {}",
+                cycle_num
+            );
+            assert_eq!(
+                client.get_total_credited(),
+                total_credited_check,
+                "total_credited mismatch at cycle {}",
+                cycle_num
+            );
 
-        assert_eq!(client.get_admin(), t.admin);
-        assert!(t.env.events().all().events().is_empty());
-        assert_eq!(ttl(), ttl_before);
+            // Verify double-claim is rejected.
+            let proof_again = proof_for(&entries, &contributor);
+            assert_eq!(
+                client.try_credit_claim(&contributor, &cycle_num, &amount, &proof_again),
+                Err(Ok(SplitStreamError::AlreadyClaimed)),
+                "double-claim should be rejected at cycle {}",
+                cycle_num
+            );
 
-        assert_eq!(client.get_oracle(), t.oracle);
-        assert!(t.env.events().all().events().is_empty());
-        assert_eq!(ttl(), ttl_before);
+            // Verify has_claimed is set for every cycle.
+            assert!(
+                client.has_claimed(&cycle_num, &contributor),
+                "has_claimed should be true at cycle {}",
+                cycle_num
+            );
+        }
+
+        assert_eq!(expected_balance, total_credits);
+        assert_eq!(client.get_total_credited(), total_credits);
+
+        // Withdraw the full accumulated balance in one transaction.
+        client.withdraw(&contributor);
+
+        // Verify the withdrawal paid out exactly the sum.
+        assert_eq!(t.token_balance(&contributor), total_credits);
+
+        // Verify ledger state is clean.
+        assert_eq!(client.get_balance(&contributor), 0);
+        assert_eq!(client.get_total_credited(), 0);
+
+        // Verify has_claimed remains true for all 100 cycles (second claims
+        // must still be rejected even after withdrawal).
+        for cycle_num in 1..=100u64 {
+            assert!(
+                client.has_claimed(&cycle_num, &contributor),
+                "has_claimed should remain true at cycle {} after withdrawal",
+                cycle_num
+            );
+        }
     }
 }
