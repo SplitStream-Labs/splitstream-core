@@ -16,6 +16,9 @@ on:
       - mkdocs.yml
       - requirements-docs.txt
       - scripts/assemble_docs.py
+      - scripts/check_docs_nav.py
+      - scripts/check_docs_links.py
+      - .docs-link-allowlist
       - assets/**
       - .github/workflows/docs.yml
   pull_request:
@@ -26,6 +29,9 @@ on:
       - mkdocs.yml
       - requirements-docs.txt
       - scripts/assemble_docs.py
+      - scripts/check_docs_nav.py
+      - scripts/check_docs_links.py
+      - .docs-link-allowlist
       - assets/**
       - .github/workflows/docs.yml
   workflow_dispatch:
@@ -87,6 +93,9 @@ jobs:
             --assets assets \
             --out .docs-build/docs
 
+      - name: Check docs navigation
+        run: python3 scripts/check_docs_nav.py
+
       # Enables GitHub Pages on the repository the first time this workflow
       # runs, using the workflow's own `pages: write` token. Without this, a
       # brand-new repository has no Pages site and `deploy-pages` fails with
@@ -103,6 +112,11 @@ jobs:
           else
             mkdocs build
           fi
+
+      - name: Check links in built site
+        run: |
+          python3 scripts/check_docs_links.py --site site \
+            --allowlist .docs-link-allowlist --external
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5

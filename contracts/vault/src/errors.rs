@@ -49,4 +49,16 @@ pub enum SplitStreamError {
     SweepTimelockTooShort = 20,
     /// More fixed-share recipients were supplied than `MAX_FIXED_SHARES`.
     TooManyFixedShares = 21,
+    /// The stored schema version is newer than this contract supports.
+    UnsupportedSchemaVersion = 22,
+    /// The cycle has been retired and can no longer be claimed or replaced.
+    CycleRetired = 23,
+    /// The cycle is still inside the retirement grace period.
+    RetirementGracePeriodActive = 24,
+    /// The fixed-share list repeats a recipient address.
+    DuplicateRecipient = 25,
+    /// No admin transfer is pending; `accept_admin` has nothing to accept.
+    NoPendingAdmin = 26,
+    /// New deposits are paused while an incident is investigated.
+    DepositsPaused = 27,
 }

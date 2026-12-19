@@ -8,7 +8,31 @@ use crate::merkle;
 use crate::storage;
 use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_CLAIM_CREDITED, EVENT_WITHDRAWN};
 
+/// Whether claims are open for a cycle under the same rule `credit_claim`
+/// enforces. Unposted cycles are not open.
+#[allow(dead_code)]
+pub(crate) fn is_claims_open(env: &Env, cycle_id: u64) -> bool {
+    match storage::get_cycle_info(env, cycle_id) {
+        Some(cycle) => {
+            let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
+            elapsed >= CHALLENGE_WINDOW_SECS
+        }
+        None => false,
+    }
+}
+
+/// Challenge deadline for a cycle (`posted_at + CHALLENGE_WINDOW_SECS`), or
+/// `None` when the cycle has not been posted.
+#[allow(dead_code)]
+pub(crate) fn get_challenge_deadline(env: &Env, cycle_id: u64) -> Option<u64> {
+    storage::get_cycle_info(env, cycle_id)
+        .map(|cycle| cycle.posted_at.saturating_add(CHALLENGE_WINDOW_SECS))
+}
+
 /// Credit a contributor's claimable balance for a cycle.
+///
+/// Returns the credited amount (the `amount` argument) on success, so callers
+/// do not need a follow-up `get_balance` to learn the new balance.
 ///
 /// Enforcement order: cycle exists → challenge window elapsed → not already
 /// claimed → proof verifies against the currently stored root (post-replacement
@@ -19,11 +43,15 @@ pub(crate) fn credit_claim(
     cycle_id: u64,
     amount: i128,
     proof: &Vec<BytesN<32>>,
-) -> Result<(), SplitStreamError> {
+) -> Result<i128, SplitStreamError> {
     contributor.require_auth();
     // Hot claim paths must also refresh the instance TTL: `Admin`, `Oracle`
     // and `Token` live there, and a lapsed instance bricks every entry point.
     storage::bump_instance(env);
+
+    if storage::is_cycle_retired(env, cycle_id) {
+        return Err(SplitStreamError::CycleRetired);
+    }
 
     let mut cycle =
         storage::get_cycle_info(env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
@@ -74,7 +102,7 @@ pub(crate) fn credit_claim(
         ),
         (),
     );
-    Ok(())
+    Ok(amount)
 }
 
 /// Withdraw the contributor's full claimable balance.

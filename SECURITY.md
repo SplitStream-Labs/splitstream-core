@@ -41,6 +41,15 @@ process above.
 If the contract instance TTL lapses, recover it before any other call. See
 [recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
 
+## Failure modes
+
+What the vault does when the oracle stops posting, the admin key is lost, the
+token pauses transfers or blacklists an address, an instance or persistent TTL
+lapses, or RPC is unavailable is summarised in the
+[what happens when table](docs/for-maintainers.md#what-happens-when), with the
+user-visible effect and the recovery action for each — including the cases
+where no recovery exists in this release.
+
 ## Audit status
 
 SplitStreamVault has **not** undergone an independent third-party security
@@ -49,20 +58,37 @@ test coverage, not an external review. Treat this as pre-audit software:
 appropriate for Testnet and for controlled Mainnet use with amounts you can
 afford to lose, not yet for large unattended treasuries.
 
+## Token trust anchor
+
+The SEP-41 token address is fixed at `initialize`. A malicious or broken token
+is a trust anchor: it can revert or return false on `transfer`, report a false
+balance, or attempt re-entrancy. The vault uses checks-effects-interactions
+(zeroing balances and liabilities before `transfer`), so a reverting or
+re-entrant token cannot double-pay or corrupt accounting; a false balance can
+still make a sweep attempt fail, but cannot move more than the token's own
+`transfer` allows. Deployments must use the official Stellar Asset Contract
+(SAC) or a reviewed SEP-41 implementation.
+
 ## Threat model
 
 The vault holds pooled funds in a single SEP-41 token. Actors and trust
 boundaries:
 
 - **Admin** — governance: initializes the vault, replaces cycle roots within
-  the dispute window, configures fixed shares, creates vesting schedules, and
-  requests/executes/cancels sweeps. A compromised admin key cannot instantly
-  drain the pool: sweeps are subject to a 72-hour timelock, and the admin
-  cannot override the oracle's dispute window (root replacement is admin-only
-  but bounded by the 24h window and one-replacement rule).
+  the dispute window, configures fixed shares, creates vesting schedules,
+  requests/executes/cancels sweeps, rotates the oracle, and hands over the
+  admin key via the two-step `transfer_admin` / `accept_admin` handover. A
+  compromised admin key cannot instantly drain the pool: sweeps are subject to
+  a 72-hour timelock, and the admin cannot override the oracle's dispute window
+  (root replacement is admin-only but bounded by the 24h window and
+  one-replacement rule). Handover requires the incoming admin's signature, so
+  a stolen admin key cannot silently assign a successor; the old admin keeps
+  its powers until the successor accepts.
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
-  challengeable by the admin for 24h before any claim can extract funds.
+  challengeable by the admin for 24h before any claim can extract funds. See
+  the [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook)
+  for custody, rotation and incident response.
 - **Contributors** — can only claim what they can prove against the stored
   root, once per cycle, and can only withdraw their own credited balance.
 
@@ -95,6 +121,15 @@ boundaries:
 11. **No entry point can be bricked by a lapsed instance TTL** — every
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
+12. **Admin handover requires the incoming key's consent** — `transfer_admin`
+   only records `PendingAdmin`; `accept_admin` requires the pending admin's
+   authorization, the old admin keeps all powers until acceptance, and a
+   second `accept_admin` fails with `NoPendingAdmin` (20).
+13. **Oracle rotation is admin-gated and revokes the old oracle immediately** —
+   `set_oracle` requires admin auth; afterward the old oracle's
+   `post_cycle_root` and `distribute_fixed` authorization fails while the new
+   oracle's succeeds, and existing cycle, balance, fixed-share and sweep state
+   is unchanged.
 
 ### Invariants mapped to code and tests
 
@@ -110,14 +145,15 @@ boundaries:
 | 8 | Sweep never strands a claim | `sweep.rs::execute_sweep` | `solvency::credited_balances_are_reserved_against_sweeps`, `vesting_liability_is_reserved_against_sweeps` | Tested |
 | 9 | No over-payment per cycle | `claims.rs::credit_claim` | `solvency::claims_are_capped_at_the_posted_cycle_total` | Tested |
 | 10 | Integer basis-point math, no unbounded loops | `fixed_split.rs::internal_distribute_fixed` | `fixed_vesting_sweep::distribute_fixed_credits_basis_point_shares` | Tested |
-| 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #159/#160 (TTL exercise) | Gap |
+| 11 | No bricked instance by lapsed TTL | `storage.rs::bump_instance` | Gap: tracked in #86 (long-idle TTL test) | Gap |
 
 ## Known considerations
 
 - `distribute_fixed` is oracle-gated only (the SDK has no caller-introspection
   API); see the README design-decisions section. The oracle is an operational
   trust anchor — its key should be held by the CI system with appropriate
-  controls.
+  controls. Custody, rotation and leak response are in the
+  [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook).
 - Vesting rewards are paid directly from the vault's token balance rather than
   credited to a pull-payment balance, so a vesting claim relies on the vault
   holding the funds. `get_available_funds` and `get_vesting_reserved` expose the
@@ -126,6 +162,33 @@ boundaries:
   leave dust in the vault; it is swept or re-distributed in later cycles.
 - The challenge window and sweep timelock are measured in ledger **timestamps**
   (seconds), not ledger sequence numbers, per the spec.
+
+## Incident response
+
+If funds may be at risk — a leaked or suspected-compromised admin or oracle
+key, an unexpected sweep request, or a suspicious deposit flow — follow this
+runbook. The maintainer-facing commands are documented in
+[docs/for-maintainers.md](docs/for-maintainers.md).
+
+1. **Pause new deposits.** The admin calls `set_deposits_paused(true)`. The call
+   is admin-only, bumps the instance TTL and emits `deposits_paused_changed`.
+   While paused, `deposit` returns the `DepositsPaused` (27) error and no new
+   tokens enter the vault. Claims, withdrawals, vesting and sweeps continue to
+   work, so honest contributors can still exit. The flag lives in instance
+   storage and survives TTL bumps.
+2. **Cancel any unexpected sweep.** `cancel_sweep()` clears a pending sweep
+   request; it is idempotent. `execute_sweep` is already gated by the 72-hour
+   timelock and the free-funds cap, so cancellation buys time to investigate.
+3. **Contain the keys.** Rotate any off-chain keys or CI secrets that could
+   have leaked. Note that the contract stores `Admin` and `Oracle` once in
+   `initialize` and has no on-chain rotation function; a compromised key
+   requires a redeployment and migration plan.
+4. **Review and recover.** Inspect `get_next_sweep_at`, `get_available_funds`
+   and `get_total_credited` to confirm no pending sweep or unexpected liability
+   remains, then call `set_deposits_paused(false)` to restore deposits once the
+   incident is resolved.
+
+See also [recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
 
 ## Secret scanning
 

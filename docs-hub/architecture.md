@@ -74,10 +74,12 @@ must land in all three repos together.
    verifies. Described once, in
    [Manifest reference](actions/manifest-reference.md).
 
-3. **The contract ABI.** The 22 public functions and the 19 error
+3. **The contract ABI.** The 31 public functions and the 27 error
    discriminants of `splitstream-core` are addressed by name and number from
    both the SDK and the relay. Error numbers must never be renumbered — see
-   [Contract reference](core/contract-reference.md).
+   [Contract reference](core/contract-reference.md). The
+   [authorization table](core/contract-reference.md#authorization) lists the
+   exact signer required by every function.
 
 ## Lifecycle of a cycle
 
