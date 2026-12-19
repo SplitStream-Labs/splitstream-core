@@ -28,3 +28,4 @@
 18. **How is a leaf hash built?** `sha256(contributor.to_xdr(env) ++ amount.to_xdr(env))` with sorted-pair siblings. See [CONTRIBUTING.md](../CONTRIBUTING.md#merkle-leaf-format--frozen).
 19. **What is the claim deadline?** `posted_at + 86_400`. See `get_cycle_info`.
 20. **Can I compute payout shares off-chain?** Yes: `share = amount * bps / 10_000`, truncated per recipient. See [fixed splits](protocol-mechanics.md#worked-example-fixed-splits-and-dust).
+21. **How much vesting is left?** Call `get_vesting_remaining(contributor)`: it returns `total - claimed`, floored at zero, and `0` when there is no schedule. `get_fixed_share(recipient)` returns a recipient's basis points (`None` when unconfigured or absent), and `get_admin()` / `get_oracle()` return the stored keys. See [contract functions](contract-reference.md#public-functions).

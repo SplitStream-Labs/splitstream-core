@@ -6,7 +6,7 @@ renumbered.
 
 ## Public functions
 
-27 public functions: 15 state-changing, 12 read-only views. Events are emitted
+31 public functions: 15 state-changing, 16 read-only views. Events are emitted
 through `Events::publish` with a topic tuple and a data payload; the payload is
 `()` unless noted.
 
@@ -16,7 +16,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
 | `post_cycle_root` | oracle | `cycle_id: u64, root: BytesN<32>, total_amount: i128` | Posts a cycle's manifest root. One post per cycle; rejects a repeat with `CycleAlreadyPosted`. Starts the challenge window at the current ledger timestamp. | `cycle_posted(cycle_id, root, total_amount)` with data payload `posted_at` (the topic fields are unchanged, so existing readers keep working) |
 | `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window) and the [SDK edge cases](protocol-mechanics.md#dispute-window-edge-cases-for-sdk-authors). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
-| `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Rejects claims before the window closes, double claims, bad proofs, and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
+| `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` → `i128` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Returns the credited amount (the `amount` argument) on success; error paths are unchanged. Rejects claims before the window closes, double claims, bad proofs, and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
 | `withdraw` | contributor | `contributor: Address` | Pays out the full claimable balance. Zeroes the stored balance and drops the `CreditedTotal` liability before the token transfer (checks-effects-interactions). Rejects an empty balance with `InsufficientBalance`. Bumps instance TTL. | `withdrawn(contributor, balance)` |
 | `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal` and duplicate recipients (adjacent or not) with `DuplicateRecipient` (25). Bumps instance TTL. | `fixed_shares_configured(shares)`; data payload is the share list, topic is the bare symbol |
 | `distribute_fixed` | oracle | `amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
@@ -30,6 +30,8 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `set_min_deposit` | admin | `amount: i128` | Sets the minimum deposit accepted by `deposit` (default 0). Rejects a negative amount with `InvalidAmount`. Bumps instance TTL. | `min_deposit_set(amount)` |
 | `migrate` | admin | — | Idempotent schema migration from the stored `SchemaVersion` to `CURRENT_SCHEMA_VERSION` (1). Rejects a newer stored version with `UnsupportedSchemaVersion` (22). Bumps instance TTL. | `schema_migrated(from, to)` when a step runs |
 | `retire_cycle` | admin | `cycle_id: u64` | Retires an unclaimed cycle after `RETIREMENT_GRACE_SECS` (30 days) from `posted_at`. Rejects claims or a late retry with `CycleRetired` (23), and a cycle whose claims started with `ClaimsAlreadyStarted` (16). Does not change balances or totals. Bumps instance TTL. | `cycle_retired(cycle_id)` |
+| `get_admin` | none | — → `Result<Address, SplitStreamError>` | Stored admin address. Returns `NotInitialized` (1) before `initialize`. Read-only: no writes, no TTL bump, no event. | — |
+| `get_oracle` | none | — → `Result<Address, SplitStreamError>` | Stored oracle address. Returns `NotInitialized` (1) before `initialize`. Read-only: no writes, no TTL bump, no event. | — |
 | `get_balance` | none | `contributor: Address` → `i128` | Claimable pull-payment balance; `0` when never credited. | — |
 | `get_cycle_info` | none | `cycle_id: u64` → `Option<CycleInfo>` | `root`, `total_amount`, `posted_at`, `claims_started`, `replaced`. | — |
 | `get_cycle_root` | none | `cycle_id: u64` → `Option<BytesN<32>>` | Stored Merkle root, or `None` when unposted. Matches `get_cycle_info().root` before and after replacement. | — |
@@ -38,7 +40,9 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_metadata` | none | — → `ContractMetadata` | Compile-time contract identity: `name` (`"SplitStreamVault"`), `version` (the crate's semantic version, `0.1.0`, shared with `get_version()`), `author` (`"SplitStream Labs"`). Values are compile-time constants: no storage read/write, no auth and no TTL bump. | — |
 | `get_sweep_timelock` | none | — → `u64` | Configured sweep timelock in seconds; returns `SWEEP_TIMELOCK_SECS` (259 200 = 72h) when `set_sweep_timelock` has never been called. | — |
 | `get_vesting` | none | `contributor: Address` → `Option<VestingData>` | `total`, `claimed`, `start_ledger`, `duration_ledgers`. | — |
+| `get_vesting_remaining` | none | `contributor: Address` → `i128` | `total - claimed`, floored at zero, for the contributor's vesting schedule; `0` when there is no schedule. Canonical replacement for recomputing the difference client-side. No writes, no TTL bump, no event. | — |
 | `get_fixed_shares` | none | — → `Vec<(Address, u32)>` | The configured split list; empty when never configured. | — |
+| `get_fixed_share` | none | `recipient: Address` → `Option<u32>` | Single-recipient lookup into the configured split list: the recipient's basis points, or `None` when shares are unconfigured or the address is absent. Consistent with `get_fixed_shares`. No writes, no TTL bump, no event. | — |
 | `get_total_credited` | none | — → `i128` | Sum of every contributor's outstanding pull-payment balance. | — |
 | `get_vesting_reserved` | none | — → `i128` | Outstanding vesting liability, `sum(total - claimed)`. | — |
 | `get_available_funds` | none | — → `i128` | Token balance minus both liabilities, floored at zero. The cap on `execute_sweep`. | — |
@@ -173,7 +177,19 @@ Notes:
   `distribute_fixed_at_max_recipients_cost_is_bounded`), well inside the
   transaction budget.
 - `get_available_funds` reads the token contract and needs `Token` to be set;
-  before `initialize` it returns `0`.
+  before `initialize` it returns `0`. There is still no view for the token
+  address; `get_admin` and `get_oracle` return `NotInitialized` (1) before
+  `initialize` and never bump TTL or emit events.
+- `get_vesting_remaining` and `get_fixed_share` are pure reads: they write
+  nothing, emit no event and do not extend any TTL. `get_vesting_remaining`
+  returns `total - claimed` floored at zero (`0` with no schedule);
+  `get_fixed_share` returns the same basis points as the matching entry of
+  `get_fixed_shares`, or `None` when unconfigured or absent.
+- `credit_claim` returns the credited amount (`i128`) on success. The
+  `claim_credited` event and the error set are unchanged; a caller that ignores
+  the return value still compiles and behaves identically. SDKs and indexers
+  can use the returned amount instead of a follow-up `get_balance` call, and
+  should not infer anything from the return value on error.
 - `get_total_credited` and `get_vesting_reserved` are the liability ledger the
   sweep cap is derived from. They live in instance storage and are maintained
   transactionally with the balance writes they track. `get_liabilities()`
@@ -227,6 +243,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. |
 | 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. |
 | 25 | `DuplicateRecipient` | `configure_fixed_shares` repeats a recipient address. | Remove the duplicate entry. |
+| 26 | `NoPendingAdmin` | `accept_admin` called with no pending admin transfer. | Have the current admin call `transfer_admin` first. |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -269,9 +286,9 @@ The short version, around `deadline = posted_at + 86_400`
 | Deploy tx | https://stellar.expert/explorer/testnet/tx/05486762036ebad10fb488e657fe4efaa625a5a1438b397e86ee09727a937592 |
 | `initialize` tx | https://stellar.expert/explorer/testnet/tx/fcf562b961ff3c6c240687eaf6d3546ae1c830d28abc60fa4d08f9af43262483 |
 
-This is the hardened revision. The ABI change is additive: the same 19
-functions plus three read-only views (22 total), with no signature or error
-renumbering. The earlier deployment at
+This is the hardened revision. The ABI change is additive: the 22 earlier
+functions plus seven additive entry points (29 total), with no signature or
+error renumbering. The earlier deployment at
 `CCC2LP2LOYZOLA2JW4C4K7JMR3TRJZIKHDSQYSFJ3R3MCDJLVBT3PZOC` is superseded.
 
 One SEP-41 token per deployment, fixed at `initialize`.
@@ -316,15 +333,19 @@ VestingReserved`.
 
 TTL additions:
 
-- Counts are per-entry: `CycleData`, `CycleClaimed`, `Balance`, `Vesting` and
-  `SweepRequest` each carry their own clock. `FixedShares` is bumped only when
-  `configure_fixed_shares` runs.
+- Counts are per-entry: `CycleData`, `CycleClaimed`, `Balance`, `Vesting`,
+  `SweepRequest` and `PendingAdmin` each carry their own clock. `FixedShares` is
+  bumped only when `configure_fixed_shares` runs.
 - Only writes bump. A read of a 31-day-old `CycleData` does not refresh it, and
   a cycle whose claims have not started within that window can lapse.
 - `SweepRequest` is persistent rather than temporary because temporary entries
   have a Mainnet maximum TTL of 17 280 ledgers (~1 day), shorter than the 72-hour
   sweep timelock. A request in temporary storage would expire before it could be
   executed.
+- `PendingAdmin` is persistent so a two-step admin handover survives a ledger
+  jump between `transfer_admin` and `accept_admin`: the entry is written with
+  `PERSISTENT_TTL_LEDGERS` (~31 days) and removed on accept (or when a new
+  `transfer_admin` overwrites it, which also extends the TTL again).
 
 ## Error troubleshooting
 

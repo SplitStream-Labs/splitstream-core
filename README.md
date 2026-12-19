@@ -125,10 +125,10 @@ to `main`, plus a `python script tests` job
 `VestingReserved` live in **instance** storage; the instance TTL is bumped on
 *every* state-changing entry point, not just the admin-gated ones, because a
 lapsed instance is unreachable at all. `CycleData`, `CycleClaimed`,
-`CycleClaimedTotal`, `Balance`, `FixedShares`, `Vesting` and `SweepRequest`
-live in **persistent** storage; every write extends the entry TTL in the same
-call (`storage::bump_persistent`) — a missing `extend_ttl` is the classic
-Soroban bug where accounting silently expires.
+`CycleClaimedTotal`, `Balance`, `FixedShares`, `Vesting`, `SweepRequest` and
+`PendingAdmin` live in **persistent** storage; every write extends the entry TTL
+in the same call (`storage::bump_persistent`) — a missing `extend_ttl` is the
+classic Soroban bug where accounting silently expires.
 
 `CreditedTotal` and `VestingReserved` are the vault's **liability ledger**: they
 track everything it owes contributors (outstanding pull-payment balances plus
@@ -144,7 +144,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `deposit(from, amount)` | from | Pulls `amount` of the token into the vault. |
 | `post_cycle_root(cycle_id, root, total_amount)` | oracle | Posts a payout-manifest root; one post per cycle. |
 | `challenge_and_replace_root(cycle_id, new_root, new_total_amount)` | admin | Replaces the root within the dispute window (once). |
-| `credit_claim(contributor, cycle_id, amount, proof)` | contributor | Verifies the Merkle proof and credits the claimable balance. |
+| `credit_claim(contributor, cycle_id, amount, proof)` | contributor | Verifies the Merkle proof and credits the claimable balance; returns the credited `i128`. |
 | `withdraw(contributor)` | contributor | Pays out the claimable balance (checks-effects-interactions). |
 | `configure_fixed_shares(shares)` | admin | Sets the bps split list (must sum to 10_000, at most `MAX_FIXED_SHARES = 32` recipients; over the cap returns `TooManyFixedShares`). |
 | `distribute_fixed(amount)` | oracle | Credits each recipient `amount * bps / 10_000`. |
@@ -155,12 +155,19 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `execute_sweep()` | admin | Executes the sweep once the request's timelock has elapsed. |
 | `cancel_sweep()` | admin | Clears a pending sweep request (idempotent); emits `sweep_cancelled(to, amount)` only when one existed. |
 | `set_sweep_timelock(secs)` | admin | Updates the sweep timelock (24h floor, `MIN_SWEEP_TIMELOCK_SECS = 86_400`; below it returns `SweepTimelockTooShort`). Pending requests keep their original timelock. |
+| `set_oracle(new_oracle)` | admin | Rotates the oracle key; emits `oracle_changed` and immediately revokes the old oracle. |
+| `transfer_admin(new_admin)` | admin | Starts a two-step admin handover by recording the pending admin. |
+| `accept_admin()` | pending admin | Accepts a pending handover; swaps the admin, clears the pending entry, emits `admin_transfer_accepted`. |
 | `get_balance(contributor)` / `get_cycle_info(cycle_id)` / `has_claimed(cycle_id, contributor)` / `get_vesting(contributor)` / `get_fixed_shares()` | — | Read-only views. |
+| `get_sweep_request()` | — | Pending sweep request (`to`, `amount`, `requested_at`, `timelock_secs`) or `None`. |
 | `get_sweep_timelock()` | — | Configured sweep timelock in seconds (72h default). |
 | `get_metadata()` | — | Compile-time contract identity: `name` (`"SplitStreamVault"`), `version` (semantic version, shared with `get_version()`), `author`. No storage, no TTL bump. |
+| `get_vesting_remaining(contributor)` / `get_fixed_share(recipient)` | — | Read-only lookups: `total - claimed` (0 with no schedule) and a recipient's basis points (`None` when unconfigured or absent). |
+| `get_admin()` / `get_oracle()` | — | Stored admin and oracle addresses; `NotInitialized` (1) before `initialize`. |
 | `get_total_credited()` / `get_vesting_reserved()` | — | Outstanding liabilities: credited balances and unvested schedule remaining. |
 | `get_liabilities()` | — | Both liabilities and their saturating `total` in one read-only call. |
 | `get_available_funds()` | — | Tokens the vault holds above its liabilities — the maximum a sweep can move. |
+| `get_version()` | — | Contract version packed as `(major << 16) | (minor << 8) | patch`. |
 
 The [contract reference](https://splitstream-labs.github.io/splitstream-core/core/contract-reference/)
 documents every parameter, event, and error discriminant, including the
@@ -253,6 +260,13 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
 - **`claim_vested` with no schedule returns `NoVestingSchedule`** (error 17) —
   a dedicated variant so downstream SDKs can distinguish "no schedule" from
   "no balance".
+- **`credit_claim` returns the credited amount.** The return type is
+  `Result<i128, SplitStreamError>`; the `claim_credited` event and every error
+  path are unchanged. The change is additive for callers (ignoring the return
+  value still works) and is recorded in the CHANGELOG.
+- **Read-only views never touch TTL or events.** `get_vesting_remaining`,
+  `get_fixed_share`, `get_admin` and `get_oracle` only read stored state;
+  `get_admin`/`get_oracle` return `NotInitialized` (1) before `initialize`.
 - **Event topic names are full `Symbol`s** (e.g. `"claim_credited"`,
   `"cycle_root_replaced"`) via the (deprecated-but-supported)
   `Events::publish` API, preserving the frozen topic names from the spec.

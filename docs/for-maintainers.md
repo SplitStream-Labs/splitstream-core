@@ -1,7 +1,8 @@
 # For maintainers
 
-The admin-facing operations that live in this contract. All of them are
-admin-gated except `distribute_fixed`, which is oracle-gated.
+The admin-facing operations that live in this contract. Admin-gated calls
+require the current admin key, except `distribute_fixed` (oracle-gated),
+`accept_admin` (pending admin), and the read-only views.
 
 For failure behaviour — oracle offline, lost admin key, token paused or
 blacklisting, instance/persistent TTL lapse and RPC outage — see the
@@ -12,6 +13,9 @@ plainly where no recovery exists in this release.
 The admin and oracle addresses are set once in `initialize` and cannot be
 changed: this contract has no rotation function for either key, and no function
 to change the settlement token. Treat both keys as permanent for a deployment.
+The stored keys can be read back with the read-only `get_admin()` and
+`get_oracle()` views (both return `NotInitialized`, code 1, before
+`initialize`); reads emit no events and bump no TTL.
 
 ## Oracle key operations runbook
 
@@ -190,7 +194,9 @@ Rules and gotchas:
 - The call overwrites the previous list in one write. Re-configuring is safe and
   emits `fixed_shares_configured` with the new list.
 - `get_fixed_shares()` reads the current list. It returns an empty vector when
-  the list was never configured.
+  the list was never configured. `get_fixed_share(recipient)` returns that
+  recipient's basis points as `Option<u32>`, or `None` when unconfigured or
+  absent.
 
 Distributing:
 
@@ -351,8 +357,8 @@ Recovery on Testnet:
 4. Re-run the sweep/claims checks if the lapse happened during an operation.
 
 Persistent entries (`CycleData`, `CycleClaimed`, `Balance`, `FixedShares`,
-`Vesting`, `SweepRequest`, `CycleClaimedTotal`) have their own TTL of
-`PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
+`Vesting`, `SweepRequest`, `CycleClaimedTotal`, `PendingAdmin`) have their own
+TTL of `PERSISTENT_TTL_LEDGERS` (535,680 ledgers, about 31 days) and expire
 independently. If a persistent entry lapses, its accounting data is lost; no
 entry in this contract archives expired data. Monitor TTL headroom for the
 instance and for active cycles, especially before the 24-hour challenge window
@@ -380,3 +386,29 @@ does not implement. Open gaps: oracle rotation (#103), admin rotation (#105),
 admin/oracle read views (#119), token failure semantics (#67, #152),
 deposits-paused switch (#109), migration entry point (#170), stale-cycle
 retirement (#171), long-idle instance TTL coverage (#86).
+
+## Release checklist
+
+- [ ] `contracts/vault/Cargo.toml` version and `CONTRACT_VERSION` constants
+      (`CONTRACT_VERSION_MAJOR`, `CONTRACT_VERSION_MINOR`,
+      `CONTRACT_VERSION_PATCH`) agree; `get_version()` returns
+      `(major << 16) | (minor << 8) | patch`. Bump both in the same commit for
+      any on-chain change. `test::version::get_version_matches_cargo_manifest`
+      enforces the match.
+- [ ] `CHANGELOG.md` has an entry for the release.
+- [ ] `docs/contract-reference.md` matches the ABI: function list, event table,
+      error discriminant table (including new variants appended at the end) and
+      storage layout.
+- [ ] `python3 scripts/check_error_docs.py` passes, and every error documented
+      in `docs/contract-reference.md` has a matching row.
+- [ ] Run all CI gates locally: `cargo check --all-targets`,
+      `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`,
+      `stellar contract build --package splitstream-vault`,
+      `python3 -m unittest discover -s scripts -v`, and
+      `python3 scripts/malware_scan.py --strict`.
+- [ ] For a redeployment, smoke-test the new address with a view call
+      (`get_version`, `get_sweep_request`) and a small `deposit` before handing
+      it to the CI relay.
+- [ ] Update the deployed address table in `README.md` and
+      `docs/contract-reference.md` if the release is deployed to Testnet or
+      Mainnet.
