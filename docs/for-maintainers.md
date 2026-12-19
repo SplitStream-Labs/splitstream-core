@@ -268,8 +268,12 @@ Use it when, after the oracle posted a cycle root, you find a real error in the
 points that root encodes — a merged PR missing, a duplicated address, a wrong
 weight — and **no one has claimed yet**.
 
-The constraint is a hard 24 hours from the original post (`posted_at`), and one
-replacement per cycle:
+The constraint is a hard challenge window from the original post (`posted_at`)
+— 24 hours unless the vault was initialized with another value; check
+`get_challenge_window_secs` — and one replacement per cycle. The full incident
+procedure and decision matrix are in the
+[disputed root runbook](../SECURITY.md#incident-response-disputed-root). With
+the default window:
 
 | Situation | Result |
 |---|---|
