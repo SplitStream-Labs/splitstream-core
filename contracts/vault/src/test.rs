@@ -1020,6 +1020,80 @@ mod fixed_vesting_sweep {
             Err(Ok(SplitStreamError::InvalidAmount))
         );
     }
+
+    #[test]
+    fn retained_fixed_split_dust_is_sweepable_but_not_claimable() {
+        let t = setup();
+        // Fund the vault with enough for distributions.
+        fund_vault(&t, 10_000);
+
+        // Configure fixed shares: 3333 bps + 6667 bps = 10000.
+        let shares = vec![
+            &t.env,
+            (t.admin.clone(), 3_333_u32),
+            (t.oracle.clone(), 6_667_u32),
+        ];
+        t.client().configure_fixed_shares(&shares);
+
+        // Distribute 10 tokens. With integer basis-point math:
+        // admin:  10 * 3333 / 10000 = 3
+        // oracle: 10 * 6667 / 10000 = 6
+        // dust: 10 - 3 - 6 = 1 (retained in vault as free funds)
+        t.client().distribute_fixed(&10);
+
+        // 1. Dust appears in get_available_funds.
+        let available = t.client().get_available_funds();
+        assert_eq!(available, 10_000 - 3 - 6, "dust should be in available funds");
+
+        // 2. No recipient's balance includes the dust.
+        assert_eq!(
+            t.client().get_balance(&t.admin),
+            3,
+            "admin balance excludes dust"
+        );
+        assert_eq!(
+            t.client().get_balance(&t.oracle),
+            6,
+            "oracle balance excludes dust"
+        );
+
+        // 3. A sweep of exactly the dust succeeds after timelock.
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.admin, &1); // exactly 1 dust token
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep(); // Should succeed.
+        assert_eq!(t.token_balance(&t.admin), 1); // Received the dust.
+
+        // 4. Set up a new vault state to test dust + 1 rejection.
+        let t2 = setup();
+        fund_vault(&t2, 10_000);
+        t2.client().configure_fixed_shares(&shares);
+        t2.client().distribute_fixed(&10);
+
+        // Try to sweep dust + 1 (2 tokens): should fail.
+        t2.env.ledger().set_timestamp(2_000_000);
+        t2.client().request_sweep(&t2.admin, &2); // Try to sweep 2 (dust + 1)
+        t2.env
+            .ledger()
+            .set_timestamp(2_000_000 + SWEEP_TIMELOCK_SECS);
+        assert_eq!(
+            t2.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::InsufficientFreeFunds)),
+            "sweeping more than available dust should fail"
+        );
+
+        // 5. The dust is not attributed to the next cycle's total_amount.
+        let (root, _) = build_manifest(&t, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(1_001_000);
+        t.client().post_cycle_root(&1, &root, &100);
+        let cycle_info = t.client().get_cycle_info(&1).expect("cycle posted");
+        assert_eq!(
+            cycle_info.total_amount, 100,
+            "cycle total_amount does not include swept dust"
+        );
+    }
 }
 mod sweep_request_view {
     use super::*;
