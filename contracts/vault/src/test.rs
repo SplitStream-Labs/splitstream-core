@@ -17,7 +17,7 @@ use soroban_sdk::{
 
 use crate::errors::SplitStreamError;
 use crate::fixed_split::MAX_FIXED_SHARES;
-use crate::merkle::{hash_pair, leaf_hash, verify_proof};
+use crate::merkle::{hash_pair, leaf_hash, verify_proof, MAX_PROOF_LEN};
 use crate::sweep::{MIN_SWEEP_TIMELOCK_SECS, SWEEP_TIMELOCK_SECS};
 use crate::types::{
     CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_DEPOSITS_PAUSED_CHANGED,
@@ -441,7 +441,164 @@ mod merkle_tests {
         assert_eq!(root, leaf_hash(&env, &a, 100));
         assert!(claims[0].2.is_empty());
     }
+
+    #[test]
+    fn proof_length_is_capped_at_max_proof_len() {
+        let env = Env::default();
+        let leaf = BytesN::from_array(&env, &[0x01; 32]);
+        let sibling = BytesN::from_array(&env, &[0x02; 32]);
+
+        // A chain of exactly MAX_PROOF_LEN siblings is accepted: build its
+        // root with the same sorted-pair convention and verify it.
+        let mut proof = Vec::new(&env);
+        let mut root = leaf.clone();
+        for _ in 0..MAX_PROOF_LEN {
+            proof.push_back(sibling.clone());
+            root = hash_pair(&env, &root, &sibling);
+        }
+        assert!(verify_proof(&env, &leaf, &proof, &root));
+
+        // One sibling over the cap is rejected before any hashing happens.
+        proof.push_back(sibling.clone());
+        assert!(!verify_proof(&env, &leaf, &proof, &root));
+    }
+
+    #[test]
+    fn claim_rejects_proof_longer_than_max_proof_len() {
+        let t = setup();
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.client().post_cycle_root(&1, &root, &100);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // Exactly MAX_PROOF_LEN elements passes the cap and fails verification
+        // on content (not on length).
+        let mut at_cap = Vec::new(&t.env);
+        for _ in 0..MAX_PROOF_LEN {
+            at_cap.push_back(BytesN::from_array(&t.env, &[0xAB; 32]));
+        }
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, &at_cap),
+            Err(Ok(SplitStreamError::InvalidProof))
+        );
+
+        // MAX_PROOF_LEN + 1 elements is rejected with InvalidProof before the
+        // hashing loop.
+        let mut over_cap = at_cap.clone();
+        over_cap.push_back(BytesN::from_array(&t.env, &[0xAB; 32]));
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, &over_cap),
+            Err(Ok(SplitStreamError::InvalidProof))
+        );
+
+        // A valid proof still works after the rejected attempts.
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+    }
 }
+mod claim_status {
+    use super::*;
+
+    #[test]
+    fn unposted_cycle_reports_explicit_empty_status() {
+        let t = setup();
+        assert_eq!(
+            t.client().get_claim_status(&t.admin, &7),
+            ClaimStatus {
+                cycle_posted: false,
+                claimed: false,
+                credited_amount: 0,
+                claims_open: false,
+                deadline: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn closed_open_and_claimed_states_match_cycle_info() {
+        let t = setup();
+        let posted_at = 1_000_000_u64;
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(posted_at);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        // Closed: one second before the 24h challenge window elapses.
+        t.env
+            .ledger()
+            .set_timestamp(posted_at + CHALLENGE_WINDOW_SECS - 1);
+        assert_eq!(
+            t.client().get_claim_status(&t.admin, &1),
+            ClaimStatus {
+                cycle_posted: true,
+                claimed: false,
+                credited_amount: 0,
+                claims_open: false,
+                deadline: posted_at + CHALLENGE_WINDOW_SECS,
+            }
+        );
+
+        // Open: exactly at the window boundary.
+        t.env
+            .ledger()
+            .set_timestamp(posted_at + CHALLENGE_WINDOW_SECS);
+        let status = t.client().get_claim_status(&t.admin, &1);
+        assert!(status.cycle_posted);
+        assert!(status.claims_open);
+        assert!(!status.claimed);
+        assert_eq!(status.credited_amount, 0);
+        assert_eq!(status.deadline, posted_at + CHALLENGE_WINDOW_SECS);
+
+        // Claimed: flag and credited amount reflect the credit.
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(
+            t.client().get_claim_status(&t.admin, &1),
+            ClaimStatus {
+                cycle_posted: true,
+                claimed: true,
+                credited_amount: 100,
+                claims_open: true,
+                deadline: posted_at + CHALLENGE_WINDOW_SECS,
+            }
+        );
+
+        // Another contributor sees the same cycle state without the claim.
+        let other = Address::generate(&t.env);
+        let status = t.client().get_claim_status(&other, &1);
+        assert!(status.cycle_posted);
+        assert!(status.claims_open);
+        assert!(!status.claimed);
+        assert_eq!(status.credited_amount, 0);
+    }
+
+    #[test]
+    fn get_claim_status_is_read_only() {
+        let t = setup();
+        let (root, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.client().post_cycle_root(&1, &root, &100);
+        let ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        let ttl_before = ttl();
+
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+        let _status = t.client().get_claim_status(&t.admin, &1);
+
+        // No TTL bump and no event: the view only reads storage.
+        assert_eq!(ttl(), ttl_before);
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+    }
+}
+
 mod challenge_window {
     use super::*;
 
@@ -2436,6 +2593,8 @@ mod cycle_root_and_ttl {
 
         let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
         client.configure_fixed_shares(&shares);
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.set_dust_sink(&Some(t.oracle.clone()));
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.distribute_fixed(&100);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);

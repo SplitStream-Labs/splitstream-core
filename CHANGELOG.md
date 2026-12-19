@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Merkle proofs are length-capped.** `MAX_PROOF_LEN = 32` (siblings, covering
+  up to `2^32` leaves) is exported from `merkle.rs` and re-exported at the crate
+  root for SDK clients to mirror. `credit_claim` rejects longer proofs with
+  `InvalidProof` before hashing, and `verify_proof` refuses them before its
+  loop, so an oversized vector can no longer burn the invocation budget. The
+  frozen leaf format and sorted-pair hashing are unchanged.
 - **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans
   the checkout for committed binaries, trojan-source Unicode controls, hidden
   base64/hex payloads, pipe-to-shell downloads, `eval` on decoded data,
@@ -56,6 +62,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Side-by-side comparison of the three settlement strategies (Merkle-proof
+  claims, fixed basis-point waterfalls, linear vesting streams) in
+  [protocol mechanics](docs/protocol-mechanics.md#side-by-side-comparison):
+  trigger, auth, timing, pull vs push, liability counter and failure modes,
+  plus a "choose this when" paragraph per strategy, linked from the
+  [introduction](docs/introduction.md).
+- Composite claim-status view `get_claim_status(contributor, cycle_id)`
+  returning `ClaimStatus { cycle_posted, claimed, credited_amount, claims_open,
+  deadline }` in one read-only call (no TTL bump, no event). An unposted cycle
+  is reported explicitly with `cycle_posted = false` and `deadline = 0`.
+- Configurable fixed-split dust sink: the admin-gated `set_dust_sink`
+  (`Some(address)` / `None`) emits `dust_sink_configured`, rejects the vault's
+  own address with `InvalidAmount`, and stores the sink in persistent
+  `DustSink`. When set, `distribute_fixed` / `admin_distribute_fixed` credit the
+  integer-division remainder to the sink's pull-payment balance (so
+  `get_total_credited` rises by the credited dust and the sink withdraws it with
+  `withdraw`); when unset, dust stays free in the vault unchanged.
 - `get_metadata()` read-only view returning a compile-time `ContractMetadata`:
   `name` includes `SplitStreamVault`, `version` is the crate semantic version
   `0.1.0` shared with `get_version()`, and `author` is `SplitStream Labs`. No

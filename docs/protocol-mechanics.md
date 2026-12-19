@@ -271,15 +271,28 @@ both balances are credited liabilities.
 
 **Three recipients with truncation.** Shares `3_333`, `3_333` and `3_334` bps,
 amount `100` stroops. Payouts are `100 * 3_333 / 10_000 = 33`, `33` and
-`100 * 3_334 / 10_000 = 33`. Credited total is `99`; dust is `1` stroop, which
-stays in the vault and is not credited to anyone. If the vault held `100` and
-had no other liabilities, `get_available_funds` is `100 - 99 = 1` — the dust is
-sweepable free funds.
+`100 * 3_334 / 10_000 = 33`. Credited total is `99`; dust is `1` stroop. If no
+dust sink is configured the dust stays in the vault and is not credited to
+anyone: if the vault held `100` and had no other liabilities,
+`get_available_funds` is `100 - 99 = 1` — the dust is sweepable free funds.
+
+**Optional dust sink.** `set_dust_sink(Some(sink))` (admin auth; clears with
+`None`; rejects the vault's own address with `InvalidAmount`) makes the next
+`distribute_fixed` or `admin_distribute_fixed` credit the integer-division
+remainder to the sink's pull-payment `Balance` instead of leaving it free in
+the vault. The remainder is credited through the same `add_balance` path as
+recipients and emits `fixed_distributed(sink, remainder)`, so **because the dust
+is credited, `get_total_credited` increases by the dust sent to the sink** (and
+the liability reserved against sweeps grows by the same amount). The sink then
+withdraws it with `withdraw`. Setting `None` restores the original behaviour:
+dust stays free in the vault and `get_total_credited` is unaffected.
 
 In both examples the formula is applied independently to each recipient. The
 earlier `50/30/20` example with amount `9` credits `4`, `2` and `1` (dust `2` in
-the vault). Dust is never redistributed; distribute larger amounts or accept
-that the remainder accumulates in the vault.
+the vault). Dust is never redistributed among the share recipients; without a
+sink the remainder accumulates in the vault as free funds, so either distribute
+larger amounts, configure a dust sink, or accept that the remainder stays in
+the vault.
 
 ## Vesting math
 
@@ -515,6 +528,53 @@ The window never restarts on replacement: `posted_at` is not touched by
 original post stays valid across a replacement.
 
 ## The three settlement strategies
+
+The vault settles funds three ways. The table compares them on the questions an
+integrator asks first: who triggers a payout, what authorization is needed, when
+funds can move, whether tokens are pulled or pushed, which liability counter is
+affected and what can go wrong. Each strategy links to its deep-dive section.
+
+### Side-by-side comparison
+
+| Strategy | Trigger | Auth | Timing | Pull vs push | Liability counter | Failure modes |
+|---|---|---|---|---|---|---|
+| [Merkle-proof claims](#worked-example-a-merkle-claim) | `post_cycle_root` starts a cycle; each contributor calls `credit_claim`, then `withdraw` | Oracle posts the root; admin may replace it once inside the [challenge window](#the-challenge-window); contributor auth for `credit_claim` and `withdraw` | 24h `CHALLENGE_WINDOW_SECS` (86 400s) from `posted_at` before any claim; no deadline afterwards | **Pull** — `credit_claim` only credits the `Balance` ledger; `withdraw` moves tokens | `CreditedTotal` (up on credit, down on withdraw), plus the per-cycle `CycleClaimedTotal(cycle_id)` cap | Bad root: admin replaces once inside the 24h window, else it is final and a new cycle is required (`ChallengeWindowClosed`, `ClaimsAlreadyStarted`, `RootAlreadyReplaced`); wrong or overlong proof `InvalidProof`; early claim `ClaimsNotYetOpen`; double claim `AlreadyClaimed`; over-total claims `CycleTotalExceeded`; unclaimed balance stays reserved until withdrawn |
+| [Fixed basis-point waterfalls](#worked-example-fixed-splits-and-dust) | `distribute_fixed` (oracle) or `admin_distribute_fixed` (admin), after `configure_fixed_shares` | Admin configures shares and the optional dust sink; oracle or admin triggers distributions; contributor auth for `withdraw` | Immediate — no challenge window or timelock; recipients withdraw whenever | **Pull** for recipients — distributions credit `Balance`; `withdraw` moves tokens. Rounded-down remainder is credited to the dust sink's `Balance` when one is configured | `CreditedTotal` (each credited share, plus the dust when a sink is configured; unset sink leaves dust as free vault funds) | Shares not summing to 10 000 bps `InvalidShareTotal`; non-positive amount `InvalidAmount`; empty share list is a no-op; per-recipient truncation leaves dust (free in the vault or credited to the sink, never redistributed to recipients); vault address rejected as sink `InvalidAmount` |
+| [Linear vesting streams](#vesting-math) | `claim_vested` by the contributor; schedule created or re-created by admin via `create_vesting` | Admin creates/re-creates the schedule; contributor auth for `claim_vested` | Linear in ledger sequence numbers from `start_ledger` over `duration_ledgers`; no challenge window or timelock, claim any time | **Push** on claim — `claim_vested` transfers newly vested tokens directly to the contributor; no `Balance`/`withdraw` step | `VestingReserved` (`sum(total - claimed)`), adjusted on create/re-create and claim and reserved against sweeps | No schedule `NoVestingSchedule`; zero total/duration or total below already-claimed `InvalidAmount`; re-creation resets `start_ledger` (vesting restarts, `claimed` is preserved); relies on the vault holding tokens — sweeps cannot touch `VestingReserved`, but an underfunded vault cannot pay |
+
+The liability counters are the security boundary from
+[SECURITY.md](https://github.com/SplitStream-Labs/splitstream-core/blob/main/SECURITY.md#threat-model): `execute_sweep` may only move
+`balance(vault) - CreditedTotal - VestingReserved`, and is itself behind the
+72-hour timelock. A compromised admin key therefore cannot instantly drain
+funds backing a Merkle credit, fixed share or vesting schedule; a malicious
+oracle root is challengeable by the admin for 24h before any claim can extract
+funds.
+
+### Choose this when
+
+**Merkle-proof claims — choose this when** each cycle's payouts are computed
+off-chain from contributions (splitstream-actions) and the recipient set or
+amounts change every cycle. It gives you a 24h dispute window, a one-replacement
+correction path and a per-cycle `total_amount` ceiling. It is a poor fit when
+the split is fixed and recurring, or when you need a payout without waiting out
+the challenge window.
+
+**Fixed basis-point waterfalls — choose this when** the split is recurring and
+known up front — team, community and reserve shares summing to exactly 10 000
+bps — and you want one trigger call to credit everyone with no manifest to
+generate. Because it is immediate, it has no dispute window: the share list and
+dust sink are admin configuration and must be reviewed before use. It is a poor
+fit when per-recipient amounts must be exact (truncation dust is left over) or
+when the recipients change every cycle.
+
+**Linear vesting streams — choose this when** you are granting retention
+rewards that should unlock gradually over many ledgers to a known contributor,
+and the admin may need to adjust the terms later (`claimed` survives
+re-creation). It pays directly from the vault's token balance, so deposit funds
+before creating a schedule and watch `get_available_funds`. It is a poor fit
+for discretionary per-cycle payouts or for recipients without a stable address.
+
+### Strategy details
 
 **Merkle-proof claims** — Cycle-based points payouts. The oracle posts a
 manifest root with `post_cycle_root` (oracle auth). After the challenge window,
