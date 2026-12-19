@@ -31,6 +31,9 @@ pub(crate) fn get_challenge_deadline(env: &Env, cycle_id: u64) -> Option<u64> {
 
 /// Credit a contributor's claimable balance for a cycle.
 ///
+/// Returns the credited amount (the `amount` argument) on success, so callers
+/// do not need a follow-up `get_balance` to learn the new balance.
+///
 /// Enforcement order: cycle exists → challenge window elapsed → not already
 /// claimed → proof verifies against the currently stored root (post-replacement
 /// if one occurred). The first successful claim locks the root in place.
@@ -40,7 +43,7 @@ pub(crate) fn credit_claim(
     cycle_id: u64,
     amount: i128,
     proof: &Vec<BytesN<32>>,
-) -> Result<(), SplitStreamError> {
+) -> Result<i128, SplitStreamError> {
     contributor.require_auth();
     // Hot claim paths must also refresh the instance TTL: `Admin`, `Oracle`
     // and `Token` live there, and a lapsed instance bricks every entry point.
@@ -99,7 +102,7 @@ pub(crate) fn credit_claim(
         ),
         (),
     );
-    Ok(())
+    Ok(amount)
 }
 
 /// Withdraw the contributor's full claimable balance.

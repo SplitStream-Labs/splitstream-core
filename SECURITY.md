@@ -75,11 +75,15 @@ The vault holds pooled funds in a single SEP-41 token. Actors and trust
 boundaries:
 
 - **Admin** — governance: initializes the vault, replaces cycle roots within
-  the dispute window, configures fixed shares, creates vesting schedules, and
-  requests/executes/cancels sweeps. A compromised admin key cannot instantly
-  drain the pool: sweeps are subject to a 72-hour timelock, and the admin
-  cannot override the oracle's dispute window (root replacement is admin-only
-  but bounded by the 24h window and one-replacement rule).
+  the dispute window, configures fixed shares, creates vesting schedules,
+  requests/executes/cancels sweeps, rotates the oracle, and hands over the
+  admin key via the two-step `transfer_admin` / `accept_admin` handover. A
+  compromised admin key cannot instantly drain the pool: sweeps are subject to
+  a 72-hour timelock, and the admin cannot override the oracle's dispute window
+  (root replacement is admin-only but bounded by the 24h window and
+  one-replacement rule). Handover requires the incoming admin's signature, so
+  a stolen admin key cannot silently assign a successor; the old admin keeps
+  its powers until the successor accepts.
 - **Oracle** — the CI relay: posts cycle roots and triggers fixed
   distributions. It cannot withdraw funds itself; a malicious root is
   challengeable by the admin for 24h before any claim can extract funds. See
@@ -117,6 +121,15 @@ boundaries:
 11. **No entry point can be bricked by a lapsed instance TTL** — every
    state-changing function bumps the instance TTL, since `Admin`, `Oracle` and
    `Token` live there and a lapsed instance is unreachable.
+12. **Admin handover requires the incoming key's consent** — `transfer_admin`
+   only records `PendingAdmin`; `accept_admin` requires the pending admin's
+   authorization, the old admin keeps all powers until acceptance, and a
+   second `accept_admin` fails with `NoPendingAdmin` (20).
+13. **Oracle rotation is admin-gated and revokes the old oracle immediately** —
+   `set_oracle` requires admin auth; afterward the old oracle's
+   `post_cycle_root` and `distribute_fixed` authorization fails while the new
+   oracle's succeeds, and existing cycle, balance, fixed-share and sweep state
+   is unchanged.
 
 ### Invariants mapped to code and tests
 
@@ -154,6 +167,33 @@ boundaries:
   uses saturating subtraction to handle this safely: a backwards jump results
   in zero elapsed time, keeping windows closed rather than unexpectedly
   reopening them.
+
+## Incident response
+
+If funds may be at risk — a leaked or suspected-compromised admin or oracle
+key, an unexpected sweep request, or a suspicious deposit flow — follow this
+runbook. The maintainer-facing commands are documented in
+[docs/for-maintainers.md](docs/for-maintainers.md).
+
+1. **Pause new deposits.** The admin calls `set_deposits_paused(true)`. The call
+   is admin-only, bumps the instance TTL and emits `deposits_paused_changed`.
+   While paused, `deposit` returns the `DepositsPaused` (27) error and no new
+   tokens enter the vault. Claims, withdrawals, vesting and sweeps continue to
+   work, so honest contributors can still exit. The flag lives in instance
+   storage and survives TTL bumps.
+2. **Cancel any unexpected sweep.** `cancel_sweep()` clears a pending sweep
+   request; it is idempotent. `execute_sweep` is already gated by the 72-hour
+   timelock and the free-funds cap, so cancellation buys time to investigate.
+3. **Contain the keys.** Rotate any off-chain keys or CI secrets that could
+   have leaked. Note that the contract stores `Admin` and `Oracle` once in
+   `initialize` and has no on-chain rotation function; a compromised key
+   requires a redeployment and migration plan.
+4. **Review and recover.** Inspect `get_next_sweep_at`, `get_available_funds`
+   and `get_total_credited` to confirm no pending sweep or unexpected liability
+   remains, then call `set_deposits_paused(false)` to restore deposits once the
+   incident is resolved.
+
+See also [recovering from a lapsed instance TTL](docs/for-maintainers.md#recovering-from-a-lapsed-instance-ttl).
 
 ## Secret scanning
 

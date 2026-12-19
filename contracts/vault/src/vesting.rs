@@ -58,10 +58,23 @@ pub(crate) fn create_vesting(
             contributor.clone(),
             total,
             duration_ledgers,
+            existing_claimed,
         ),
         (),
     );
     Ok(())
+}
+
+/// Remaining amount still owed under a contributor's vesting schedule:
+/// `total - claimed`, floored at zero. Returns `0` when the contributor has
+/// no schedule.
+///
+/// Read-only: no state writes, no TTL bump and no event. Canonical replacement
+/// for clients recomputing `total - claimed` from `get_vesting`.
+pub(crate) fn get_vesting_remaining(env: &Env, contributor: &Address) -> i128 {
+    storage::get_vesting(env, contributor)
+        .map(|schedule| schedule.total.saturating_sub(schedule.claimed))
+        .unwrap_or(0)
 }
 
 /// Claim the newly vested amount and transfer it directly to the contributor.

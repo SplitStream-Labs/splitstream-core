@@ -4,16 +4,19 @@
 //! - `Admin`, `Oracle`, `Token`, `SweepTimelock`, `CreditedTotal` and
 //!   `VestingReserved` live in **instance** storage and are small and
 //!   always-needed; their TTL is bumped on every admin-gated call.
-//! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting` and
-//!   `SweepRequest` live in **persistent** storage and have their TTL extended
-//!   on every write — a missing `extend_ttl` here is a classic Soroban bug
-//!   (the entry expires and the accounting silently vanishes).
+//! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting`,
+//!   `SweepRequest` and `PendingAdmin` live in **persistent** storage and have
+//!   their TTL extended on every write — a missing `extend_ttl` here is a
+//!   classic Soroban bug (the entry expires and the accounting silently
+//!   vanishes).
 //!
 //! `SweepRequest` is persistent rather than temporary (the storage-design
 //! sketch put it in temporary storage) because temporary entries have a
 //! Mainnet maximum TTL of 17,280 ledgers (~1 day), which is shorter than the
 //! 72-hour sweep timelock (`SWEEP_TIMELOCK_SECS`). A request stored in
-//! temporary storage would expire before it could be executed.
+//! temporary storage would expire before it could be executed. `PendingAdmin`
+//! is persistent for the same reason: a two-step admin handover must survive a
+//! ledger jump between `transfer_admin` and `accept_admin`.
 
 use soroban_sdk::{contracttype, Address, Env, Vec};
 
@@ -56,6 +59,10 @@ pub enum DataKey {
     SweepTimelock,
     /// Minimum deposit in token units — instance storage (default 0).
     MinDeposit,
+    /// Pending admin for a two-step handover — persistent storage.
+    PendingAdmin,
+    /// Deposit pause switch for incident response — instance storage.
+    DepositsPaused,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -111,6 +118,8 @@ pub fn is_initialized(env: &Env) -> bool {
     env.storage().instance().has(&DataKey::Admin)
 }
 
+/// Stored admin address, or `NotInitialized` before `initialize`. Backs both
+/// the admin-gated paths and the read-only `get_admin` view.
 pub fn get_admin(env: &Env) -> Result<Address, SplitStreamError> {
     env.storage()
         .instance()
@@ -120,6 +129,32 @@ pub fn get_admin(env: &Env) -> Result<Address, SplitStreamError> {
 
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&DataKey::Admin, admin);
+}
+
+/// Pending admin from `transfer_admin`, if a handover has not been accepted.
+pub fn get_pending_admin(env: &Env) -> Option<Address> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, Address>(&DataKey::PendingAdmin)
+}
+
+/// Store (or overwrite) the pending admin and extend its TTL.
+pub fn set_pending_admin(env: &Env, pending: &Address) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::PendingAdmin, pending);
+    bump_persistent(env, &DataKey::PendingAdmin);
+}
+
+/// Clear the pending admin; returns true if one existed.
+pub fn clear_pending_admin(env: &Env) -> bool {
+    let key = DataKey::PendingAdmin;
+    if env.storage().persistent().has(&key) {
+        env.storage().persistent().remove(&key);
+        true
+    } else {
+        false
+    }
 }
 
 pub fn get_oracle(env: &Env) -> Result<Address, SplitStreamError> {
@@ -343,6 +378,21 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
         .persistent()
         .set(&DataKey::SweepRequest, request);
     bump_persistent(env, &DataKey::SweepRequest);
+}
+
+/// Whether new deposits are paused (incident switch); false until set.
+pub fn get_deposits_paused(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get::<DataKey, bool>(&DataKey::DepositsPaused)
+        .unwrap_or(false)
+}
+
+/// Set the deposit pause switch in instance storage.
+pub fn set_deposits_paused(env: &Env, paused: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::DepositsPaused, &paused);
 }
 
 /// Configured sweep timelock in seconds. Defaults to `SWEEP_TIMELOCK_SECS`

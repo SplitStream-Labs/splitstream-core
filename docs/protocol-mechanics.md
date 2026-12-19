@@ -293,7 +293,19 @@ claimable = max(vested - claimed, 0)
 
 `claim_vested` transfers `claimable` directly to the contributor, not into the
 pull-payment `Balance`; it does not credit a pull-payment balance and does not
-touch `get_balance`.
+touch `get_balance`. `credit_claim` likewise returns the amount it credited
+(the `amount` argument) on success, so a claim does not need a follow-up
+`get_balance` call.
+
+The canonical remaining-vesting view is:
+
+```
+get_vesting_remaining(contributor) = max(total - claimed, 0)
+```
+
+It returns `0` when the contributor has no schedule and never returns a
+negative number; `get_vesting_remaining(contributor)` equals `total - claimed`
+from `get_vesting(contributor)` whenever a schedule exists.
 
 Worked example: `total = 1_000`, `duration_ledgers = 100`, created at ledger
 `100`. At 0% (ledger 100) vested is `0`; at 25% (ledger 125) vested is

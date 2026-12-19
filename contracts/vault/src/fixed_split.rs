@@ -17,6 +17,20 @@ const BASIS_POINTS: i128 = 10_000;
 /// the fixed-split strategy.
 pub const MAX_FIXED_SHARES: u32 = 32;
 
+/// Single-recipient lookup into the configured fixed split list: the
+/// recipient's basis points, or `None` when shares are unconfigured or the
+/// address is absent. Consistent with `get_fixed_shares` (it reads the same
+/// stored list). Read-only: no writes, no TTL bump and no event.
+pub(crate) fn get_fixed_share(env: &Env, recipient: &Address) -> Option<u32> {
+    let shares = storage::get_fixed_shares(env);
+    for (address, bps) in shares.iter() {
+        if address == *recipient {
+            return Some(bps);
+        }
+    }
+    None
+}
+
 /// Validate and store the fixed share list. The list may hold at most
 /// [`MAX_FIXED_SHARES`] recipients and its basis-point values must sum to
 /// exactly 10_000.
@@ -32,6 +46,7 @@ pub(crate) fn configure_fixed_shares(
         return Err(SplitStreamError::TooManyFixedShares);
     }
 
+    let count = shares.len();
     let mut sum: u64 = 0;
     let mut seen: Vec<Address> = Vec::new(env);
     for (address, bps) in shares.iter() {
@@ -44,11 +59,18 @@ pub(crate) fn configure_fixed_shares(
     if sum != 10_000 {
         return Err(SplitStreamError::InvalidShareTotal);
     }
+    // Both values are computed from the validated list, never trusted from
+    // the caller. A rejected list returns above without emitting anything.
+    let total_bps = u32::try_from(sum).map_err(|_| SplitStreamError::InvalidShareTotal)?;
 
     storage::set_fixed_shares(env, shares);
     env.events().publish(
-        (Symbol::new(env, EVENT_FIXED_SHARES_CONFIGURED),),
-        shares.clone(),
+        (
+            Symbol::new(env, EVENT_FIXED_SHARES_CONFIGURED),
+            count,
+            total_bps,
+        ),
+        (),
     );
     Ok(())
 }

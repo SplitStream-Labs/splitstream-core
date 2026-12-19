@@ -76,7 +76,11 @@ pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_DEPOSITS_PAUSED_CHANGED: &str = "deposits_paused_changed";
 pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
+pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
+pub const EVENT_ADMIN_TRANSFER_STARTED: &str = "admin_transfer_started";
+pub const EVENT_ADMIN_TRANSFER_ACCEPTED: &str = "admin_transfer_accepted";
 
 /// Semantic version of this contract build, taken from `Cargo.toml` at
 /// compile time. `get_metadata().version` and `get_version()` share this
