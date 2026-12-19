@@ -15,7 +15,7 @@
 8. **When can I replace a posted root?** Within 24 hours of `posted_at`, once, before any claim succeeds. See [disputing a cycle](for-maintainers.md#disputing-a-cycle).
 9. **Why does `challenge_and_replace_root` return `ClaimsAlreadyStarted` (16)?** A contributor already claimed; the root is final.
 10. **Why does `configure_fixed_shares` return `InvalidShareTotal` (9)?** The bps list must sum to exactly 10,000. If it returns `TooManyFixedShares` (21), the list has more than `MAX_FIXED_SHARES = 32` recipients.
-11. **Why does `execute_sweep` return `SweepNotReady` (10)?** Fewer seconds than the request's captured timelock (default 72 hours, configurable down to a 24-hour floor) have elapsed since `requested_at`.
+11. **Why does `execute_sweep` return `SweepNotReady` (10)?** Fewer seconds than the request's captured timelock (default 72 hours, configurable down to a 24-hour floor) have elapsed since `requested_at`. Call `get_next_sweep_at()` for the earliest executable timestamp.
 12. **Why does `execute_sweep` return `InsufficientFreeFunds` (18)?** The request exceeds `balance - CreditedTotal - VestingReserved`. See [sweep mechanism](for-maintainers.md#the-sweep-mechanism).
 13. **Can the admin retire or cancel a cycle?** Not in the current release; a corrected distribution is posted as a new cycle. See [if you miss the window](protocol-mechanics.md#the-challenge-window).
 14. **What is the release process?** Contract upgrades follow the [upgrade guide](upgrades.md); the [developer guide](developer-guide.md#deployment) covers building, deploying and verifying the wasm.
@@ -28,3 +28,4 @@
 18. **How is a leaf hash built?** `sha256(contributor.to_xdr(env) ++ amount.to_xdr(env))` with sorted-pair siblings. See [CONTRIBUTING.md](../CONTRIBUTING.md#merkle-leaf-format--frozen).
 19. **What is the claim deadline?** `posted_at + 86_400`. See `get_cycle_info`.
 20. **Can I compute payout shares off-chain?** Yes: `share = amount * bps / 10_000`, truncated per recipient. See [fixed splits](protocol-mechanics.md#worked-example-fixed-splits-and-dust).
+21. **How much vesting is left?** Call `get_vesting_remaining(contributor)`: it returns `total - claimed`, floored at zero, and `0` when there is no schedule. `get_fixed_share(recipient)` returns a recipient's basis points (`None` when unconfigured or absent), and `get_admin()` / `get_oracle()` return the stored keys. See [contract functions](contract-reference.md#public-functions).

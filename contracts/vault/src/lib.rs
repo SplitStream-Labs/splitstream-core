@@ -48,7 +48,25 @@ use soroban_sdk::{
 
 pub use crate::errors::SplitStreamError;
 use crate::types::*;
-pub use crate::types::{ClaimContext, ContractMetadata, CycleInfo, SweepRequestData, VestingData};
+pub use crate::types::{
+    AvailableFundsBreakdown, ClaimContext, ContractMetadata, CycleInfo, Liabilities,
+    SweepRequestData, VestingData,
+};
+
+/// Major component of the contract version, mirrored from
+/// `contracts/vault/Cargo.toml`.
+pub const CONTRACT_VERSION_MAJOR: u32 = 0;
+/// Minor component of the contract version, mirrored from
+/// `contracts/vault/Cargo.toml`.
+pub const CONTRACT_VERSION_MINOR: u32 = 1;
+/// Patch component of the contract version, mirrored from
+/// `contracts/vault/Cargo.toml`.
+pub const CONTRACT_VERSION_PATCH: u32 = 0;
+/// Compile-time semantic contract version returned by `get_version`:
+/// `(major << 16) | (minor << 8) | patch`. Bump it in the same commit as any
+/// ABI change, in lockstep with `contracts/vault/Cargo.toml`.
+pub const CONTRACT_VERSION: u32 =
+    (CONTRACT_VERSION_MAJOR << 16) | (CONTRACT_VERSION_MINOR << 8) | CONTRACT_VERSION_PATCH;
 
 /// The SplitStream payout vault.
 #[contract]
@@ -73,6 +91,7 @@ impl SplitStreamVault {
         storage::set_admin(&env, &admin);
         storage::set_oracle(&env, &oracle);
         storage::set_token(&env, &token);
+        storage::set_schema_version(&env, storage::CURRENT_SCHEMA_VERSION);
         storage::bump_instance(&env);
 
         env.events().publish(
@@ -96,7 +115,7 @@ impl SplitStreamVault {
         if storage::get_deposits_paused(&env) {
             return Err(SplitStreamError::DepositsPaused);
         }
-        if amount <= 0 {
+        if amount <= 0 || amount < storage::get_min_deposit(&env) {
             return Err(SplitStreamError::InvalidAmount);
         }
 
@@ -125,15 +144,18 @@ impl SplitStreamVault {
             return Err(SplitStreamError::CycleAlreadyPosted);
         }
 
+        let posted_at = env.ledger().timestamp();
         let info = types::CycleInfo {
             root: root.clone(),
             total_amount,
-            posted_at: env.ledger().timestamp(),
+            posted_at,
             claims_started: false,
             replaced: false,
         };
         storage::set_cycle_info(&env, cycle_id, &info);
 
+        // Topic fields keep the original first three fields; posted_at is the
+        // data payload so existing indexers reading the topic tuple still work.
         env.events().publish(
             (
                 Symbol::new(&env, EVENT_CYCLE_POSTED),
@@ -141,7 +163,7 @@ impl SplitStreamVault {
                 root.clone(),
                 total_amount,
             ),
-            (),
+            posted_at,
         );
         Ok(())
     }
@@ -162,6 +184,10 @@ impl SplitStreamVault {
         let admin = storage::get_admin(&env)?;
         admin.require_auth();
         storage::bump_instance(&env);
+
+        if storage::is_cycle_retired(&env, cycle_id) {
+            return Err(SplitStreamError::CycleRetired);
+        }
 
         let mut cycle =
             storage::get_cycle_info(&env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
@@ -197,6 +223,9 @@ impl SplitStreamVault {
     /// Prove a `(contributor, amount)` entry against the current cycle root
     /// and credit the contributor's pull-payment balance.
     ///
+    /// Returns the credited amount (the `amount` argument) on success. Error
+    /// paths and the `claim_credited` event are unchanged.
+    ///
     /// Enforces the challenge window: claims are rejected until 24h have
     /// elapsed since `posted_at`. The first successful claim sets
     /// `claims_started`, making the root final.
@@ -206,8 +235,22 @@ impl SplitStreamVault {
         cycle_id: u64,
         amount: i128,
         proof: Vec<BytesN<32>>,
-    ) -> Result<(), SplitStreamError> {
+    ) -> Result<i128, SplitStreamError> {
         claims::credit_claim(&env, &contributor, cycle_id, amount, &proof)
+    }
+
+    /// Set the minimum deposit accepted by `deposit` (admin-only). Default 0.
+    pub fn set_min_deposit(env: Env, amount: i128) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+        if amount < 0 {
+            return Err(SplitStreamError::InvalidAmount);
+        }
+        storage::set_min_deposit(&env, amount);
+        env.events()
+            .publish((Symbol::new(&env, "min_deposit_set"), amount), ());
+        Ok(())
     }
 
     /// Withdraw the contributor's full claimable balance.
@@ -273,6 +316,100 @@ impl SplitStreamVault {
         sweep::cancel_sweep(&env)
     }
 
+    /// Pause or resume new deposits (admin-gated incident switch). While
+    /// paused, `deposit` fails with `DepositsPaused`; claims, withdrawals,
+    /// vesting and sweeps keep working. Emits `deposits_paused_changed`.
+    pub fn set_deposits_paused(env: Env, paused: bool) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+        storage::set_deposits_paused(&env, paused);
+
+        env.events().publish(
+            (Symbol::new(&env, EVENT_DEPOSITS_PAUSED_CHANGED), paused),
+            (),
+        );
+        Ok(())
+    }
+
+    /// Admin-only, idempotent schema migration. Rejects a stored version newer
+    /// than this contract supports.
+    pub fn migrate(env: Env) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        let from = storage::get_schema_version(&env);
+        if from > storage::CURRENT_SCHEMA_VERSION {
+            return Err(SplitStreamError::UnsupportedSchemaVersion);
+        }
+        if from == storage::CURRENT_SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Step 0 -> 1: old deployments had no SchemaVersion key; the marker is
+        // sufficient because all v1 keys were already present.
+        storage::set_schema_version(&env, storage::CURRENT_SCHEMA_VERSION);
+        env.events().publish(
+            (
+                Symbol::new(&env, "schema_migrated"),
+                from,
+                storage::CURRENT_SCHEMA_VERSION,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
+    /// Rotate the oracle (CI relay) key. Admin-gated: the admin authorizes the
+    /// change, the new oracle is stored, the instance TTL is bumped and
+    /// `oracle_changed(old_oracle, new_oracle)` is emitted. The old oracle's
+    /// `post_cycle_root` and `distribute_fixed` calls fail auth immediately;
+    /// existing cycles, balances, vesting and sweep state are untouched.
+    pub fn set_oracle(env: Env, new_oracle: Address) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        let old_oracle = storage::get_oracle(&env)?;
+        storage::set_oracle(&env, &new_oracle);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, EVENT_ORACLE_CHANGED),
+                old_oracle,
+                new_oracle,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
+    /// Retire an unclaimed cycle after the grace period. Retired cycles can
+    /// never be claimed or replaced; balances and totals are untouched.
+    pub fn retire_cycle(env: Env, cycle_id: u64) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+
+        if storage::is_cycle_retired(&env, cycle_id) {
+            return Err(SplitStreamError::CycleRetired);
+        }
+        let cycle =
+            storage::get_cycle_info(&env, cycle_id).ok_or(SplitStreamError::CycleNotFound)?;
+        if cycle.claims_started {
+            return Err(SplitStreamError::ClaimsAlreadyStarted);
+        }
+        let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
+        if elapsed < types::RETIREMENT_GRACE_SECS {
+            return Err(SplitStreamError::RetirementGracePeriodActive);
+        }
+
+        storage::set_cycle_retired(&env, cycle_id);
+        env.events()
+            .publish((Symbol::new(&env, "cycle_retired"), cycle_id), ());
+        Ok(())
+    }
+
     /// Update the sweep timelock (admin-gated). Rejects values below the
     /// 24-hour floor (`MIN_SWEEP_TIMELOCK_SECS`) with `SweepTimelockTooShort`
     /// and emits `sweep_timelock_changed(old, new)`. Pending requests keep the
@@ -281,7 +418,65 @@ impl SplitStreamVault {
         sweep::set_sweep_timelock(&env, secs)
     }
 
+    /// Start a two-step admin handover. Admin-gated: stores `new_admin` as the
+    /// pending admin in persistent storage (overwriting any previous pending
+    /// value), extends the pending entry's TTL and the instance TTL, and emits
+    /// `admin_transfer_started(admin, new_admin)`. The current admin keeps all
+    /// powers until the pending admin calls `accept_admin`.
+    pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), SplitStreamError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+        storage::bump_instance(&env);
+        storage::set_pending_admin(&env, &new_admin);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, EVENT_ADMIN_TRANSFER_STARTED),
+                admin,
+                new_admin,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
+    /// Complete a pending admin handover. Requires the pending admin's
+    /// authorization, swaps `Admin` to the pending address, clears the pending
+    /// entry, bumps the instance TTL and emits
+    /// `admin_transfer_accepted(previous_admin, new_admin)`. Returns
+    /// `NoPendingAdmin` when no transfer is pending.
+    pub fn accept_admin(env: Env) -> Result<(), SplitStreamError> {
+        let pending = storage::get_pending_admin(&env).ok_or(SplitStreamError::NoPendingAdmin)?;
+        pending.require_auth();
+        let previous = storage::get_admin(&env)?;
+        storage::bump_instance(&env);
+        storage::set_admin(&env, &pending);
+        storage::clear_pending_admin(&env);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, EVENT_ADMIN_TRANSFER_ACCEPTED),
+                previous,
+                pending,
+            ),
+            (),
+        );
+        Ok(())
+    }
+
     // ── View functions (read-only, no auth) ────────────────────────────────
+
+    /// Stored admin address. Returns `NotInitialized` (1) before `initialize`.
+    /// Read-only: no storage writes, no TTL bump and no event.
+    pub fn get_admin(env: Env) -> Result<Address, SplitStreamError> {
+        storage::get_admin(&env)
+    }
+
+    /// Stored oracle address. Returns `NotInitialized` (1) before `initialize`.
+    /// Read-only: no storage writes, no TTL bump and no event.
+    pub fn get_oracle(env: Env) -> Result<Address, SplitStreamError> {
+        storage::get_oracle(&env)
+    }
 
     /// Claimable pull-payment balance for a contributor.
     pub fn get_balance(env: Env, contributor: Address) -> i128 {
@@ -353,9 +548,23 @@ impl SplitStreamVault {
         storage::get_vesting(&env, &contributor)
     }
 
+    /// Remaining amount still owed under a contributor's vesting schedule
+    /// (`total - claimed`, floored at zero); `0` when there is no schedule.
+    /// Read-only: no storage writes, no TTL bump and no event.
+    pub fn get_vesting_remaining(env: Env, contributor: Address) -> i128 {
+        vesting::get_vesting_remaining(&env, &contributor)
+    }
+
     /// The configured fixed split list.
     pub fn get_fixed_shares(env: Env) -> Vec<(Address, u32)> {
         storage::get_fixed_shares(&env)
+    }
+
+    /// A single recipient's basis points in the fixed split list, or `None`
+    /// when shares are unconfigured or the recipient is absent. Consistent
+    /// with `get_fixed_shares`; read-only (no TTL bump, no event).
+    pub fn get_fixed_share(env: Env, recipient: Address) -> Option<u32> {
+        fixed_split::get_fixed_share(&env, &recipient)
     }
 
     /// Sum of every contributor's outstanding pull-payment balance.
@@ -366,6 +575,34 @@ impl SplitStreamVault {
     /// Amount still owed under vesting schedules (`sum(total - claimed)`).
     pub fn get_vesting_reserved(env: Env) -> i128 {
         storage::get_vesting_reserved(&env)
+    }
+
+    /// Read-only breakdown of `get_available_funds()`: on-hand balance,
+    /// credited balances, vesting reserved and the resulting free amount.
+    /// All arithmetic saturates.
+    pub fn get_available_funds_breakdown(env: Env) -> AvailableFundsBreakdown {
+        let on_hand = match storage::get_token(&env) {
+            Ok(token) => soroban_sdk::token::TokenClient::new(&env, &token)
+                .balance(&env.current_contract_address()),
+            Err(_) => 0,
+        };
+        let credited = storage::get_credited_total(&env);
+        let reserved = storage::get_vesting_reserved(&env);
+        let available = on_hand
+            .saturating_sub(credited)
+            .saturating_sub(reserved)
+            .max(0);
+        AvailableFundsBreakdown {
+            on_hand,
+            credited,
+            reserved,
+            available,
+        }
+    }
+
+    /// Whether a sweep request is pending. Returns false before initialize.
+    pub fn has_sweep_pending(env: Env) -> bool {
+        storage::has_sweep_request(&env)
     }
 
     /// One-call liability snapshot: `credited_total` (pull-payment balances),
@@ -395,7 +632,24 @@ impl SplitStreamVault {
         let on_hand = soroban_sdk::token::TokenClient::new(&env, &token)
             .balance(&env.current_contract_address());
         let reserved = storage::get_reserved_total(&env).unwrap_or(i128::MAX);
-        on_hand.saturating_sub(reserved)
+        on_hand.saturating_sub(reserved).max(0)
+    }
+
+    /// Pending sweep request (`to`, `amount`, `requested_at`), or `None` when
+    /// nothing is pending (before any request, and after cancel or execute).
+    /// `SweepRequestData::ready_at()` returns the earliest executable
+    /// timestamp (`requested_at + SWEEP_TIMELOCK_SECS`). Read-only: no storage
+    /// write, no TTL bump and no event.
+    pub fn get_sweep_request(env: Env) -> Option<SweepRequestData> {
+        storage::get_sweep_request(&env).ok()
+    }
+
+    /// Compile-time semantic contract version as
+    /// `(major << 16) | (minor << 8) | patch`, mirroring
+    /// `contracts/vault/Cargo.toml`. Read-only: no storage write, no TTL bump
+    /// and no event.
+    pub fn get_version(_env: Env) -> u32 {
+        CONTRACT_VERSION
     }
 
     /// Earliest ledger timestamp at which the pending sweep can execute

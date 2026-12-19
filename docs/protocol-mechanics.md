@@ -293,7 +293,19 @@ claimable = max(vested - claimed, 0)
 
 `claim_vested` transfers `claimable` directly to the contributor, not into the
 pull-payment `Balance`; it does not credit a pull-payment balance and does not
-touch `get_balance`.
+touch `get_balance`. `credit_claim` likewise returns the amount it credited
+(the `amount` argument) on success, so a claim does not need a follow-up
+`get_balance` call.
+
+The canonical remaining-vesting view is:
+
+```
+get_vesting_remaining(contributor) = max(total - claimed, 0)
+```
+
+It returns `0` when the contributor has no schedule and never returns a
+negative number; `get_vesting_remaining(contributor)` equals `total - claimed`
+from `get_vesting(contributor)` whenever a schedule exists.
 
 Worked example: `total = 1_000`, `duration_ledgers = 100`, created at ledger
 `100`. At 0% (ledger 100) vested is `0`; at 25% (ledger 125) vested is
@@ -377,6 +389,12 @@ prove against the new manifest. Proofs built for the old root fail with
 rejected with `ClaimsAlreadyStarted` — permanently, even if the 24 hours have
 not elapsed. One contributor claiming is enough to finalize the root for
 everyone.
+
+**Views: `is_claims_open(cycle_id)` returns the same boolean `credit_claim`
+enforces, and `get_challenge_deadline(cycle_id)` returns
+`posted_at + 86_400` (or `None` before posting). Example: a root posted at
+timestamp 1,000 has deadline `87_400`; `is_claims_open` is `false` at
+`87_399` and `true` at `87_400`.
 
 **The boundary.** The two paths cross cleanly at exactly `t + 86_400`:
 replacement requires `elapsed < 86_400`, and claims require

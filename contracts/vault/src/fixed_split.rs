@@ -17,6 +17,20 @@ const BASIS_POINTS: i128 = 10_000;
 /// the fixed-split strategy.
 pub const MAX_FIXED_SHARES: u32 = 32;
 
+/// Single-recipient lookup into the configured fixed split list: the
+/// recipient's basis points, or `None` when shares are unconfigured or the
+/// address is absent. Consistent with `get_fixed_shares` (it reads the same
+/// stored list). Read-only: no writes, no TTL bump and no event.
+pub(crate) fn get_fixed_share(env: &Env, recipient: &Address) -> Option<u32> {
+    let shares = storage::get_fixed_shares(env);
+    for (address, bps) in shares.iter() {
+        if address == *recipient {
+            return Some(bps);
+        }
+    }
+    None
+}
+
 /// Validate and store the fixed share list. The list may hold at most
 /// [`MAX_FIXED_SHARES`] recipients and its basis-point values must sum to
 /// exactly 10_000.
@@ -32,8 +46,14 @@ pub(crate) fn configure_fixed_shares(
         return Err(SplitStreamError::TooManyFixedShares);
     }
 
+    let count = shares.len();
     let mut sum: u64 = 0;
-    for (_address, bps) in shares.iter() {
+    let mut seen: Vec<Address> = Vec::new(env);
+    for (address, bps) in shares.iter() {
+        if seen.iter().any(|seen_address| seen_address == address) {
+            return Err(SplitStreamError::DuplicateRecipient);
+        }
+        seen.push_back(address.clone());
         sum += u64::from(bps);
     }
     if sum != 10_000 {
