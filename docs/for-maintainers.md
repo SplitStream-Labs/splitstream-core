@@ -192,7 +192,8 @@ Rules and gotchas:
   split list once configured — you can only replace it with another list that
   sums to 10 000.
 - The call overwrites the previous list in one write. Re-configuring is safe and
-  emits `fixed_shares_configured` with the new list.
+  emits `fixed_shares_configured(count, total_bps)` with the recipient count
+  and the computed basis-point total (a rejected list emits nothing).
 - `get_fixed_shares()` reads the current list. It returns an empty vector when
   the list was never configured. `get_fixed_share(recipient)` returns that
   recipient's basis points as `Option<u32>`, or `None` when unconfigured or
@@ -249,7 +250,9 @@ Notes:
   replacing a schedule can never let a contributor re-claim what they already
   took. Only `total`, `start_ledger` and `duration_ledgers` change, and
   `start_ledger` resets to the current ledger — so a re-created schedule vests
-  from scratch while still remembering past claims.
+  from scratch while still remembering past claims. `vesting_created` carries
+  `previous_claimed` (the preserved amount, `0` on first creation) so indexers
+  do not have to reconstruct it from earlier events.
 - `total <= 0` or `duration_ledgers == 0` fails with `InvalidAmount`.
 - A contributor with no schedule gets `NoVestingSchedule` (17) from
   `claim_vested`, distinct from a zero balance.
@@ -322,6 +325,11 @@ The admin can configure it with `set_sweep_timelock` (minimum 24 hours,
 default 72 hours); lowering it never shortens a request that is already
 pending.
 
+Clients showing a countdown should call `get_next_sweep_at()`: it returns
+`Some(requested_at + timelock_secs)` (the timelock captured in the request)
+while a request is pending and `None` when nothing is pending (never requested, cancelled or executed), so the
+timelock constant does not need to be duplicated off-chain.
+
 Two things to know before sweeping:
 
 - **The sweep is reserve-aware.** It can only move funds above every
@@ -335,6 +343,25 @@ Two things to know before sweeping:
   it buys is 72 hours of visibility: contributors can `withdraw` credited
   balances and `claim_vested` accrued amounts before the transfer lands.
   Overwriting a request restarts the clock, which extends that window again.
+
+## Pausing deposits during an incident
+
+```rust
+set_deposits_paused(paused: bool)   // admin auth
+```
+
+A narrow incident switch that stops new funds entering the vault without
+blocking contributors from exiting. See the [incident response
+runbook](../SECURITY.md#incident-response) for the full procedure.
+
+| Call | Behavior |
+|---|---|
+| `set_deposits_paused(true)` | Admin-only; stores the flag in instance storage, bumps the instance TTL, emits `deposits_paused_changed(true)`. `deposit` then fails with `DepositsPaused` (27). |
+| `set_deposits_paused(false)` | Clears the flag, bumps the instance TTL and emits `deposits_paused_changed(false)`. `deposit` works again. |
+| While paused | Claims, withdrawals, vesting and sweeps continue to work, so contributors can still `withdraw` and `claim_vested`. |
+
+The flag lives in instance storage (`DataKey::DepositsPaused`) and survives
+instance TTL bumps.
 
 ## Recovering from a lapsed instance TTL
 
