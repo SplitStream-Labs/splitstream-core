@@ -91,10 +91,8 @@ pub(crate) fn set_dust_sink(env: &Env, sink: Option<Address>) -> Result<(), Spli
     }
 
     storage::set_dust_sink(env, sink.as_ref());
-    env.events().publish(
-        (Symbol::new(env, EVENT_DUST_SINK_CONFIGURED),),
-        sink,
-    );
+    env.events()
+        .publish((Symbol::new(env, EVENT_DUST_SINK_CONFIGURED),), sink);
     Ok(())
 }
 

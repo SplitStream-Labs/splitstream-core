@@ -4,8 +4,9 @@ use soroban_sdk::{contracttype, Address, BytesN, String};
 
 /// Challenge-window state for one payout cycle.
 ///
-/// A posted root is not immediately claimable: maintainers have a fixed
-/// [`CHALLENGE_WINDOW_SECS`] window to catch a bad points calculation and
+/// A posted root is not immediately claimable: maintainers have the
+/// deployment's challenge window (set at `initialize`, default
+/// [`DEFAULT_CHALLENGE_WINDOW_SECS`]) to catch a bad points calculation and
 /// correct it on-chain (once) before any contributor can extract funds against
 /// it.
 #[contracttype]
@@ -24,8 +25,17 @@ pub struct CycleInfo {
     pub replaced: bool,
 }
 
-/// Dispute window before claims open, in seconds (24 hours).
-pub const CHALLENGE_WINDOW_SECS: u64 = 86_400;
+/// Default dispute window before claims open, in seconds (24 hours). Used when
+/// `initialize` is called with `challenge_window_secs = None`, and by
+/// deployments initialized before the window was configurable.
+pub const DEFAULT_CHALLENGE_WINDOW_SECS: u64 = 86_400;
+
+/// Shortest challenge window `initialize` accepts: one hour.
+pub const MIN_CHALLENGE_WINDOW_SECS: u64 = 3_600;
+
+/// Longest challenge window `initialize` accepts: 30 days. Bounds how long a
+/// mistyped window could keep every cycle's funds unclaimable.
+pub const MAX_CHALLENGE_WINDOW_SECS: u64 = 30 * 86_400;
 
 /// Linear vesting schedule for a maintainer retention reward.
 ///

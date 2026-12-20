@@ -11,8 +11,9 @@ rest happen elsewhere.
    leaves.)*
 3. **`post_cycle_root(cycle_id, root, total_amount)`** — the oracle posts the
    root. Oracle auth. One post per cycle. The cycle enters the challenge window.
-4. **The 24-hour challenge window runs.** `CHALLENGE_WINDOW_SECS = 86_400`
-   seconds from `posted_at`. Claims are rejected until it elapses; the admin may
+4. **The challenge window runs.** `get_challenge_window_secs()` seconds from
+   `posted_at` — 86,400 (24h) unless the vault was initialized with another
+   value. Claims are rejected until it elapses; the admin may
    replace the root once (see below).
 5. **`credit_claim(contributor, cycle_id, amount, proof)`** — the contributor
    proves their `(address, amount)` against the stored root. Contributor auth.
@@ -368,7 +369,19 @@ TTL is shorter than the 72-hour timelock. The state diagram complements the
 
 ## The challenge window
 
-A posted root is **not** immediately claimable. It is provisional for 24 hours.
+A posted root is **not** immediately claimable. It is provisional for the
+challenge window: 24 hours by default.
+
+**Configuring the window.** `initialize` takes
+`challenge_window_secs: Option<u64>`. `None` keeps
+`DEFAULT_CHALLENGE_WINDOW_SECS = 86_400`; an explicit value must lie between
+`MIN_CHALLENGE_WINDOW_SECS = 3_600` (1h) and `MAX_CHALLENGE_WINDOW_SECS =
+2_592_000` (30d), or `initialize` fails with `InvalidChallengeWindow` (28). The
+value is fixed for the life of the vault; `get_challenge_window_secs()` reads
+it, and a vault initialized before the setting existed reads 86,400. The
+examples on this page use the 24h default — substitute the configured value
+for `86_400`. For the operational response to a bad root, see the
+[disputed root runbook](../SECURITY.md#incident-response-disputed-root).
 
 **What a dispute looks like.** The oracle posts a root, and maintainers see
 something wrong in the cycle it encodes: a merged PR missing, a duplicate
@@ -405,7 +418,7 @@ everyone.
 
 **Views: `is_claims_open(cycle_id)` returns the same boolean `credit_claim`
 enforces, and `get_challenge_deadline(cycle_id)` returns
-`posted_at + 86_400` (or `None` before posting). Example: a root posted at
+`posted_at + get_challenge_window_secs()` (or `None` before posting). Example: a root posted at
 timestamp 1,000 has deadline `87_400`; `is_claims_open` is `false` at
 `87_399` and `true` at `87_400`.
 
@@ -423,8 +436,8 @@ admin lever over pooled funds is the sweep (72-hour timelock, below).
 
 The rules below are what a client can rely on between `post_cycle_root` and a
 successful `credit_claim`. The deadline is
-`deadline = posted_at + CHALLENGE_WINDOW_SECS` with `CHALLENGE_WINDOW_SECS =
-86_400`; the contract compares `elapsed =
+`deadline = posted_at + window`, where `window` is `get_challenge_window_secs()`
+(86,400 by default, used in the examples below); the contract compares `elapsed =
 ledger_timestamp.saturating_sub(posted_at)` against it. Claims require
 `elapsed >= 86_400`; replacement requires `elapsed < 86_400`.
 

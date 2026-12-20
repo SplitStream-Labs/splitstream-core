@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Configurable challenge window.** `initialize` takes a fourth argument,
+  `challenge_window_secs: Option<u64>`. `None` keeps the 24h default
+  (`DEFAULT_CHALLENGE_WINDOW_SECS = 86_400`); a value outside
+  `MIN_CHALLENGE_WINDOW_SECS = 3_600` – `MAX_CHALLENGE_WINDOW_SECS = 2_592_000`
+  fails with the new `InvalidChallengeWindow` (28). Claims, root replacement,
+  `get_claim_context` and the internal deadline helpers all read the stored
+  value; new view `get_challenge_window_secs`. Vaults initialized before this
+  change have no stored window and keep 24h.
+- Property tests for fixed-split truncation dust: random share tables and
+  amounts check every recipient's exact share, that credited plus dust equals
+  the distributed amount, and that dust stays below the recipient count.
+- `SECURITY.md`: "Incident response: disputed root" runbook with a timeline,
+  procedure and a decision matrix for `ClaimsAlreadyStarted`,
+  `ChallengeWindowClosed` and `RootAlreadyReplaced`.
+
 ### Changed
+
+- **Breaking for callers of `initialize`:** the new `challenge_window_secs`
+  argument must be passed (`None` for the default). With stellar-cli, omit
+  `--challenge_window_secs`.
 
 - `configure_fixed_shares` now rejects duplicate recipients with
   `DuplicateRecipient` (20) instead of splitting one address across entries.

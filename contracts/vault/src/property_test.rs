@@ -162,7 +162,7 @@ fn vesting_claims_follow_the_linear_schedule() {
         let sac = token::StellarAssetClient::new(&env, &token.address());
         let vault_id = env.register(SplitStreamVault, ());
         let client = SplitStreamVaultClient::new(&env, &vault_id);
-        client.initialize(&admin, &oracle, &token.address());
+        client.initialize(&admin, &oracle, &token.address(), &None);
 
         let total = rng.i128_range(1, 1_000_000);
         let duration = rng.range(1, 400) as u32;
@@ -236,7 +236,7 @@ fn vesting_recreation_and_vault_accounting_stay_consistent() {
         let token_client = token::TokenClient::new(&env, &token.address());
         let vault_id = env.register(SplitStreamVault, ());
         let client = SplitStreamVaultClient::new(&env, &vault_id);
-        client.initialize(&admin, &oracle, &token.address());
+        client.initialize(&admin, &oracle, &token.address(), &None);
 
         let deposit = rng.i128_range(10_000, 1_000_000);
         sac.mint(&admin, &deposit);
@@ -297,5 +297,143 @@ fn vesting_recreation_and_vault_accounting_stay_consistent() {
                 "case {case} step {step}: vault accounting identity broken"
             );
         }
+    }
+}
+
+/// A random fixed split: 1..=32 distinct recipients whose basis points sum to
+/// exactly 10_000. Cut points are drawn independently, so zero-bps entries and
+/// lopsided splits both occur.
+fn random_shares(env: &Env, rng: &mut Rng) -> Vec<(Address, u32)> {
+    let n = rng.range(1, u64::from(crate::fixed_split::MAX_FIXED_SHARES)) as usize;
+    let mut cuts = std::vec::Vec::with_capacity(n + 1);
+    cuts.push(0u32);
+    for _ in 1..n {
+        cuts.push(rng.range(0, 10_000) as u32);
+    }
+    cuts.push(10_000);
+    cuts.sort_unstable();
+    let mut shares = Vec::new(env);
+    for w in cuts.windows(2) {
+        shares.push_back((Address::generate(env), w[1] - w[0]));
+    }
+    shares
+}
+
+/// An amount from one of three bands, so tiny amounts (where truncation
+/// dominates and most recipients get 0) are as common as large ones.
+fn random_amount(rng: &mut Rng) -> i128 {
+    match rng.range(0, 2) {
+        0 => rng.i128_range(1, 100),
+        1 => rng.i128_range(101, 1_000_000),
+        _ => rng.i128_range(1_000_001, 1_000_000_000_000_000),
+    }
+}
+
+/// Basis-point truncation dust (#2). For random splits summing to 10_000 and
+/// random amounts, through both `distribute_fixed` and
+/// `admin_distribute_fixed`:
+///
+/// * each recipient is credited exactly `amount * bps / 10_000` (integer
+///   math), so never more than that;
+/// * `sum(credited) <= amount` and `sum(credited) + dust == amount`, with
+///   `dust < recipients` (each truncation drops less than one unit);
+/// * `get_total_credited` grows by exactly `sum(credited)` and the dust stays
+///   in the vault as available (sweepable, not claimable) funds.
+#[test]
+fn fixed_split_truncation_dust_is_accounted_exactly() {
+    let mut rng = Rng::new(0xD057_0000_B175_0002);
+
+    for case in 0..48u64 {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.cost_estimate().budget().reset_unlimited();
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(admin.clone());
+        let sac = token::StellarAssetClient::new(&env, &token.address());
+        let vault_id = env.register(SplitStreamVault, ());
+        let client = SplitStreamVaultClient::new(&env, &vault_id);
+        client.initialize(&admin, &oracle, &token.address(), &None);
+
+        let shares = random_shares(&env, &mut rng);
+        client.configure_fixed_shares(&shares);
+        let n = i128::from(shares.len());
+
+        let mut expected_balances = std::vec![0i128; shares.len() as usize];
+        let mut total_dust = 0i128;
+        for round in 0..3u64 {
+            let amount = random_amount(&mut rng);
+            sac.mint(&admin, &amount);
+            client.deposit(&admin, &amount);
+            let credited_before = client.get_total_credited();
+            let available_before = client.get_available_funds();
+
+            if (case + round) % 2 == 0 {
+                client.distribute_fixed(&amount);
+            } else {
+                client.admin_distribute_fixed(&amount);
+            }
+
+            let mut sum = 0i128;
+            for (i, (recipient, bps)) in shares.iter().enumerate() {
+                let share = amount * i128::from(bps) / 10_000;
+                expected_balances[i] += share;
+                let balance = client.get_balance(&recipient);
+                assert_eq!(
+                    balance, expected_balances[i],
+                    "case {case} round {round}: recipient {i} ({bps} bps) of amount {amount}"
+                );
+                sum += share;
+            }
+            let dust = amount - sum;
+            total_dust += dust;
+            let ctx = std::format!("case {case} round {round}: amount {amount}, {n} recipients");
+            assert!(sum <= amount, "{ctx}: credited {sum} exceeds amount");
+            assert_eq!(sum + dust, amount, "{ctx}");
+            assert!((0..n).contains(&dust), "{ctx}: dust {dust} not below {n}");
+            assert_eq!(
+                client.get_total_credited() - credited_before,
+                sum,
+                "{ctx}: total credited drifted"
+            );
+            assert_eq!(
+                client.get_available_funds() - available_before,
+                dust - amount,
+                "{ctx}: dust not retained as available funds"
+            );
+        }
+        assert_eq!(client.get_available_funds(), total_dust, "case {case}");
+    }
+}
+
+/// Amounts below the smallest share's break-even point credit nothing to that
+/// share: with a 1-bps recipient, any amount under 10_000 gives it 0 and the
+/// whole amount minus the other shares stays as dust.
+#[test]
+fn tiny_amounts_truncate_small_shares_to_zero() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let token = env.register_stellar_asset_contract_v2(admin.clone());
+    let vault_id = env.register(SplitStreamVault, ());
+    let client = SplitStreamVaultClient::new(&env, &vault_id);
+    client.initialize(&admin, &Address::generate(&env), &token.address(), &None);
+
+    let small = Address::generate(&env);
+    let large = Address::generate(&env);
+    let mut shares = Vec::new(&env);
+    shares.push_back((small.clone(), 1));
+    shares.push_back((large.clone(), 9_999));
+    client.configure_fixed_shares(&shares);
+
+    for amount in [1i128, 2, 9_999, 10_000] {
+        let before_small = client.get_balance(&small);
+        let before_large = client.get_balance(&large);
+        client.distribute_fixed(&amount);
+        let got_small = client.get_balance(&small) - before_small;
+        let got_large = client.get_balance(&large) - before_large;
+        assert_eq!(got_small, amount / 10_000, "amount {amount}");
+        assert_eq!(got_large, amount * 9_999 / 10_000, "amount {amount}");
+        assert!(amount - got_small - got_large < 2, "amount {amount}");
     }
 }

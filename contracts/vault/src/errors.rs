@@ -61,4 +61,7 @@ pub enum SplitStreamError {
     NoPendingAdmin = 26,
     /// New deposits are paused while an incident is investigated.
     DepositsPaused = 27,
+    /// `initialize` was given a challenge window outside
+    /// `MIN_CHALLENGE_WINDOW_SECS..=MAX_CHALLENGE_WINDOW_SECS`.
+    InvalidChallengeWindow = 28,
 }
