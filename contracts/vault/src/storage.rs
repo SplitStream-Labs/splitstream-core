@@ -63,6 +63,10 @@ pub enum DataKey {
     PendingAdmin,
     /// Deposit pause switch for incident response — instance storage.
     DepositsPaused,
+    /// Challenge window in seconds, set by `initialize` — instance storage.
+    /// Absent on deployments initialized before it existed, which read
+    /// [`crate::types::DEFAULT_CHALLENGE_WINDOW_SECS`].
+    ChallengeWindowSecs,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -95,6 +99,22 @@ pub fn get_min_deposit(env: &Env) -> i128 {
 
 pub fn set_min_deposit(env: &Env, amount: i128) {
     env.storage().instance().set(&DataKey::MinDeposit, &amount);
+}
+
+/// This deployment's challenge window in seconds. Falls back to
+/// [`crate::types::DEFAULT_CHALLENGE_WINDOW_SECS`] (24h) when unset, so a
+/// contract initialized before the window was configurable keeps its behavior.
+pub fn get_challenge_window_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get::<DataKey, u64>(&DataKey::ChallengeWindowSecs)
+        .unwrap_or(crate::types::DEFAULT_CHALLENGE_WINDOW_SECS)
+}
+
+pub fn set_challenge_window_secs(env: &Env, secs: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::ChallengeWindowSecs, &secs);
 }
 
 /// Current storage schema version written by `initialize`.

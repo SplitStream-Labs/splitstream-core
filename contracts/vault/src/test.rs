@@ -20,8 +20,8 @@ use crate::fixed_split::MAX_FIXED_SHARES;
 use crate::merkle::{hash_pair, leaf_hash, verify_proof};
 use crate::sweep::{MIN_SWEEP_TIMELOCK_SECS, SWEEP_TIMELOCK_SECS};
 use crate::types::{
-    CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_DEPOSITS_PAUSED_CHANGED,
-    EVENT_FIXED_SHARES_CONFIGURED, EVENT_VESTING_CREATED,
+    DEFAULT_CHALLENGE_WINDOW_SECS as CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT,
+    EVENT_DEPOSITS_PAUSED_CHANGED, EVENT_FIXED_SHARES_CONFIGURED, EVENT_VESTING_CREATED,
 };
 use crate::{SplitStreamVault, SplitStreamVaultClient, SweepRequestData};
 
@@ -38,6 +38,11 @@ struct TestEnv {
 }
 
 fn setup() -> TestEnv {
+    setup_with_window(None)
+}
+
+/// [`setup`] with an explicit `challenge_window_secs` for `initialize`.
+fn setup_with_window(challenge_window_secs: Option<u64>) -> TestEnv {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
@@ -45,7 +50,12 @@ fn setup() -> TestEnv {
     let token_contract = env.register_stellar_asset_contract_v2(admin.clone());
     let token = token_contract.address();
     let contract_id = env.register(SplitStreamVault, ());
-    SplitStreamVaultClient::new(&env, &contract_id).initialize(&admin, &oracle, &token);
+    SplitStreamVaultClient::new(&env, &contract_id).initialize(
+        &admin,
+        &oracle,
+        &token,
+        &challenge_window_secs,
+    );
     TestEnv {
         env,
         admin,
@@ -263,7 +273,8 @@ mod deposit_claims {
     fn initialize_rejects_second_call() {
         let t = setup();
         assert_eq!(
-            t.client().try_initialize(&t.admin, &t.oracle, &t.token),
+            t.client()
+                .try_initialize(&t.admin, &t.oracle, &t.token, &None),
             Err(Ok(SplitStreamError::AlreadyInitialized))
         );
     }
@@ -1204,8 +1215,7 @@ mod deposits_paused {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), true)
-                        .into_val(&t.env),
+                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), true).into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -1223,8 +1233,7 @@ mod deposits_paused {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), false)
-                        .into_val(&t.env),
+                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), false).into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -1248,17 +1257,17 @@ mod deposits_paused {
         };
         assert_eq!(flag(), Some(true));
 
-        let ttl_after_pause = t.env.as_contract(&t.contract_id, || {
-            t.env.storage().instance().get_ttl()
-        });
+        let ttl_after_pause = t
+            .env
+            .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl());
         assert!(ttl_after_pause >= INSTANCE_TTL_LEDGERS);
 
         // Extending the instance TTL (a bump) preserves the stored flag.
         t.env.as_contract(&t.contract_id, || {
-            t.env.storage().instance().extend_ttl(
-                INSTANCE_TTL_LEDGERS,
-                INSTANCE_TTL_LEDGERS,
-            );
+            t.env
+                .storage()
+                .instance()
+                .extend_ttl(INSTANCE_TTL_LEDGERS, INSTANCE_TTL_LEDGERS);
         });
         assert_eq!(flag(), Some(true));
 
@@ -1828,7 +1837,7 @@ mod auth {
         env.mock_all_auths();
         let contract_id = env.register(SplitStreamVault, ());
         let client = SplitStreamVaultClient::new(&env, &contract_id);
-        client.initialize(&admin, &oracle, &token);
+        client.initialize(&admin, &oracle, &token, &None);
         (env, client, admin, oracle)
     }
 
