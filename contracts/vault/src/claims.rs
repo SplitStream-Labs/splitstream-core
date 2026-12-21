@@ -74,6 +74,13 @@ pub(crate) fn credit_claim(
         return Err(SplitStreamError::AlreadyClaimed);
     }
 
+    // Cheap O(1) length cap before any hashing loop: a caller-supplied proof
+    // vector longer than MAX_PROOF_LEN could burn the invocation budget inside
+    // `verify_proof` while paying nothing because the call fails.
+    if proof.len() > merkle::MAX_PROOF_LEN {
+        return Err(SplitStreamError::InvalidProof);
+    }
+
     let leaf = merkle::leaf_hash(env, contributor, amount);
     if !merkle::verify_proof(env, &leaf, proof, &cycle.root) {
         return Err(SplitStreamError::InvalidProof);

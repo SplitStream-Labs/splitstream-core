@@ -57,6 +57,8 @@ pub enum DataKey {
     CycleRetired(u64),
     /// Configured sweep timelock in seconds — instance storage.
     SweepTimelock,
+    /// Optional recipient for fixed-split rounding dust — instance storage.
+    DustSink,
     /// Minimum deposit in token units — instance storage (default 0).
     MinDeposit,
     /// Pending admin for a two-step handover — persistent storage.
@@ -197,6 +199,20 @@ pub fn get_token(env: &Env) -> Result<Address, SplitStreamError> {
 
 pub fn set_token(env: &Env, token: &Address) {
     env.storage().instance().set(&DataKey::Token, token);
+}
+
+/// Optional recipient for fixed-split rounding dust.
+pub fn get_dust_sink(env: &Env) -> Option<Address> {
+    env.storage()
+        .instance()
+        .get::<DataKey, Address>(&DataKey::DustSink)
+}
+
+pub fn set_dust_sink(env: &Env, sink: Option<&Address>) {
+    match sink {
+        Some(addr) => env.storage().instance().set(&DataKey::DustSink, addr),
+        None => env.storage().instance().remove(&DataKey::DustSink),
+    }
 }
 
 /// Total of every contributor's outstanding pull-payment balance.
