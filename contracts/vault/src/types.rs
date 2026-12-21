@@ -4,8 +4,9 @@ use soroban_sdk::{contracttype, Address, BytesN, String};
 
 /// Challenge-window state for one payout cycle.
 ///
-/// A posted root is not immediately claimable: maintainers have a fixed
-/// [`CHALLENGE_WINDOW_SECS`] window to catch a bad points calculation and
+/// A posted root is not immediately claimable: maintainers have the
+/// deployment's challenge window (set at `initialize`, default
+/// [`DEFAULT_CHALLENGE_WINDOW_SECS`]) to catch a bad points calculation and
 /// correct it on-chain (once) before any contributor can extract funds against
 /// it.
 #[contracttype]
@@ -24,8 +25,17 @@ pub struct CycleInfo {
     pub replaced: bool,
 }
 
-/// Dispute window before claims open, in seconds (24 hours).
-pub const CHALLENGE_WINDOW_SECS: u64 = 86_400;
+/// Default dispute window before claims open, in seconds (24 hours). Used when
+/// `initialize` is called with `challenge_window_secs = None`, and by
+/// deployments initialized before the window was configurable.
+pub const DEFAULT_CHALLENGE_WINDOW_SECS: u64 = 86_400;
+
+/// Shortest challenge window `initialize` accepts: one hour.
+pub const MIN_CHALLENGE_WINDOW_SECS: u64 = 3_600;
+
+/// Longest challenge window `initialize` accepts: 30 days. Bounds how long a
+/// mistyped window could keep every cycle's funds unclaimable.
+pub const MAX_CHALLENGE_WINDOW_SECS: u64 = 30 * 86_400;
 
 /// Linear vesting schedule for a maintainer retention reward.
 ///
@@ -71,12 +81,17 @@ pub const EVENT_CLAIM_CREDITED: &str = "claim_credited";
 pub const EVENT_WITHDRAWN: &str = "withdrawn";
 pub const EVENT_FIXED_SHARES_CONFIGURED: &str = "fixed_shares_configured";
 pub const EVENT_FIXED_DISTRIBUTED: &str = "fixed_distributed";
+pub const EVENT_DUST_SINK_CONFIGURED: &str = "dust_sink_configured";
 pub const EVENT_VESTING_CREATED: &str = "vesting_created";
 pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
 pub const EVENT_SWEEP_REQUESTED: &str = "sweep_requested";
 pub const EVENT_SWEEP_EXECUTED: &str = "sweep_executed";
 pub const EVENT_SWEEP_CANCELLED: &str = "sweep_cancelled";
+pub const EVENT_DEPOSITS_PAUSED_CHANGED: &str = "deposits_paused_changed";
 pub const EVENT_SWEEP_TIMELOCK_CHANGED: &str = "sweep_timelock_changed";
+pub const EVENT_ORACLE_CHANGED: &str = "oracle_changed";
+pub const EVENT_ADMIN_TRANSFER_STARTED: &str = "admin_transfer_started";
+pub const EVENT_ADMIN_TRANSFER_ACCEPTED: &str = "admin_transfer_accepted";
 
 /// Semantic version of this contract build, taken from `Cargo.toml` at
 /// compile time. `get_metadata().version` and `get_version()` share this
@@ -149,4 +164,27 @@ pub struct ClaimContext {
     pub claimed: bool,
     /// Contributor's current pull-payment balance.
     pub balance: i128,
+}
+
+/// Composite claim-status snapshot for one contributor and one cycle.
+///
+/// Combines the three calls a claimer previously needed — `has_claimed`,
+/// `get_balance` and `get_cycle_info` — into a single read-only view with no
+/// storage writes, no TTL bump and no event.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimStatus {
+    /// True once a cycle root has been posted for this cycle id; `false` is
+    /// the explicit unposted (`None`-like) state.
+    pub cycle_posted: bool,
+    /// Whether this contributor already claimed for this cycle.
+    pub claimed: bool,
+    /// Contributor's credited amount: their current pull-payment balance
+    /// (`get_balance`), i.e. everything credited and not yet withdrawn.
+    pub credited_amount: i128,
+    /// Whether claims are open right now under the challenge-window rule.
+    pub claims_open: bool,
+    /// Timestamp at which claims open (`posted_at + CHALLENGE_WINDOW_SECS`);
+    /// `0` when the cycle is unposted.
+    pub deadline: u64,
 }

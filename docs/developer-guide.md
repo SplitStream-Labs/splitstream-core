@@ -245,6 +245,7 @@ stellar contract invoke \
     --admin <ADMIN_ADDRESS> \
     --oracle <ORACLE_ADDRESS> \
     --token CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+    # optional: --challenge_window_secs 43200   (default 86400; 3600–2592000)
 ```
 
 Flag names in `stellar contract deploy`/`invoke` have moved between CLI majors —
@@ -253,9 +254,12 @@ verify them with `--help` against your pinned `stellar-cli`.
 `initialize` requires the admin's authorization, so the source account must be
 the admin identity. Two separate addresses are expected: `--admin` (maintainer
 key, gates disputes, splits, vesting and sweeps) and `--oracle` (the CI relay
-key, gates root posting and automated distributions). Neither can be changed
-afterward, so get both right the first time. `initialize` is one-shot:
-a second call fails with `AlreadyInitialized`.
+key, gates root posting and automated distributions). The token cannot be
+changed after `initialize`, but the admin and oracle keys can: rotate the
+oracle with `set_oracle`, and hand over the admin with the two-step
+`transfer_admin` / `accept_admin` pair. `initialize` is one-shot:
+a second call fails with `AlreadyInitialized`. The challenge window is also
+fixed at `initialize`: leave `--challenge_window_secs` out for the 24h default.
 
 Each deployment holds one SEP-41 token, chosen at `initialize`; a second vault
 can point at a different token.
@@ -298,10 +302,40 @@ Check that the contract responds before using it:
 stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_fixed_shares
 ```
 
-On a fresh, initialized vault that returns an empty list. There is no view that
-returns the admin, oracle or token — they live in instance storage and are only
-read by the state-changing paths. If `initialize` never ran, the first
-state-changing call returns `NotInitialized` (code 1).
+On a fresh, initialized vault that returns an empty list. `get_admin` and
+`get_oracle` read back the stored keys (returning `NotInitialized`, code 1,
+before `initialize`); there is still no view for the token address. If
+`initialize` never ran, the first state-changing call returns `NotInitialized`
+(code 1).
+
+```bash
+stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_admin
+stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_oracle
+stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_vesting_remaining --contributor <ADDRESS>
+stellar contract invoke --id <VAULT_CONTRACT_ID> --network testnet -- get_fixed_share --recipient <ADDRESS>
+```
+
+### SDK examples for the read-only views
+
+`get_vesting_remaining` is the canonical way to read what is still owed under
+a vesting schedule — it returns `total - claimed` floored at zero, and `0` when
+the contributor has no schedule, so clients never need to subtract the two
+fields themselves or guard against underflow:
+
+```ts
+// SDK (splitstream-sdk-cli) style: remaining vesting in one simulation
+const remaining: bigint = await vault.get_vesting_remaining(contributor);
+// Equivalent to the old client-side recomputation, without the underflow trap:
+// const v = await vault.get_vesting(contributor);
+// const remaining = v ? v.total - v.claimed : 0n;
+```
+
+The same pattern applies to the other new views: `get_fixed_share(recipient)`
+returns the recipient's basis points as `Option<u32>` (`null`/`None` when the
+split list is unconfigured or the address is absent) instead of scanning
+`get_fixed_shares()`; `get_admin()` and `get_oracle()` return the stored
+addresses for operational checks after deployment. None of these views emit
+events or extend any TTL.
 
 ### After deploying
 
@@ -361,3 +395,25 @@ Two stdlib scripts guard the unified documentation site; both run in
 Known false positives are allowlisted in `.docs-link-allowlist` as
 `<source-html-relative-to-site> <target>  # reason`; keep entries specific and
 always include a reason.
+
+## Contract version
+
+`get_version() -> u32` is a read-only view of the compiled contract version,
+encoded as one integer:
+
+```text
+(major << 16) | (minor << 8) | patch
+```
+
+The components come from the public constants `CONTRACT_VERSION_MAJOR`,
+`CONTRACT_VERSION_MINOR` and `CONTRACT_VERSION_PATCH` in
+`contracts/vault/src/lib.rs`, and must match `contracts/vault/Cargo.toml`.
+For version `0.1.0` the packed value is `0x0000_0100` (`256`). The test
+`test::version::get_version_matches_cargo_manifest` reads the manifest version
+at compile time and asserts both the constants and the packed formula agree.
+
+`get_version` performs no storage read or write, emits no event and does not
+bump TTLs, so it is safe to call as a liveness probe. Bump the constants and
+the Cargo manifest version in the same commit as any ABI or behaviour change;
+indexers and deploy scripts can compare `get_version()` before and after an
+upgrade.

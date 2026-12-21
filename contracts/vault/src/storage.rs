@@ -4,16 +4,19 @@
 //! - `Admin`, `Oracle`, `Token`, `SweepTimelock`, `CreditedTotal` and
 //!   `VestingReserved` live in **instance** storage and are small and
 //!   always-needed; their TTL is bumped on every admin-gated call.
-//! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting` and
-//!   `SweepRequest` live in **persistent** storage and have their TTL extended
-//!   on every write — a missing `extend_ttl` here is a classic Soroban bug
-//!   (the entry expires and the accounting silently vanishes).
+//! - `CycleData`, `CycleClaimed`, `Balance`, `FixedShares`, `Vesting`,
+//!   `SweepRequest` and `PendingAdmin` live in **persistent** storage and have
+//!   their TTL extended on every write — a missing `extend_ttl` here is a
+//!   classic Soroban bug (the entry expires and the accounting silently
+//!   vanishes).
 //!
 //! `SweepRequest` is persistent rather than temporary (the storage-design
 //! sketch put it in temporary storage) because temporary entries have a
 //! Mainnet maximum TTL of 17,280 ledgers (~1 day), which is shorter than the
 //! 72-hour sweep timelock (`SWEEP_TIMELOCK_SECS`). A request stored in
-//! temporary storage would expire before it could be executed.
+//! temporary storage would expire before it could be executed. `PendingAdmin`
+//! is persistent for the same reason: a two-step admin handover must survive a
+//! ledger jump between `transfer_admin` and `accept_admin`.
 
 use soroban_sdk::{contracttype, Address, Env, Vec};
 
@@ -54,8 +57,18 @@ pub enum DataKey {
     CycleRetired(u64),
     /// Configured sweep timelock in seconds — instance storage.
     SweepTimelock,
+    /// Optional recipient for fixed-split rounding dust — instance storage.
+    DustSink,
     /// Minimum deposit in token units — instance storage (default 0).
     MinDeposit,
+    /// Pending admin for a two-step handover — persistent storage.
+    PendingAdmin,
+    /// Deposit pause switch for incident response — instance storage.
+    DepositsPaused,
+    /// Challenge window in seconds, set by `initialize` — instance storage.
+    /// Absent on deployments initialized before it existed, which read
+    /// [`crate::types::DEFAULT_CHALLENGE_WINDOW_SECS`].
+    ChallengeWindowSecs,
 }
 
 /// TTL target for the contract instance and code, in ledgers (~1 year at 5s).
@@ -90,6 +103,22 @@ pub fn set_min_deposit(env: &Env, amount: i128) {
     env.storage().instance().set(&DataKey::MinDeposit, &amount);
 }
 
+/// This deployment's challenge window in seconds. Falls back to
+/// [`crate::types::DEFAULT_CHALLENGE_WINDOW_SECS`] (24h) when unset, so a
+/// contract initialized before the window was configurable keeps its behavior.
+pub fn get_challenge_window_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get::<DataKey, u64>(&DataKey::ChallengeWindowSecs)
+        .unwrap_or(crate::types::DEFAULT_CHALLENGE_WINDOW_SECS)
+}
+
+pub fn set_challenge_window_secs(env: &Env, secs: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::ChallengeWindowSecs, &secs);
+}
+
 /// Current storage schema version written by `initialize`.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -111,6 +140,8 @@ pub fn is_initialized(env: &Env) -> bool {
     env.storage().instance().has(&DataKey::Admin)
 }
 
+/// Stored admin address, or `NotInitialized` before `initialize`. Backs both
+/// the admin-gated paths and the read-only `get_admin` view.
 pub fn get_admin(env: &Env) -> Result<Address, SplitStreamError> {
     env.storage()
         .instance()
@@ -120,6 +151,32 @@ pub fn get_admin(env: &Env) -> Result<Address, SplitStreamError> {
 
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&DataKey::Admin, admin);
+}
+
+/// Pending admin from `transfer_admin`, if a handover has not been accepted.
+pub fn get_pending_admin(env: &Env) -> Option<Address> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, Address>(&DataKey::PendingAdmin)
+}
+
+/// Store (or overwrite) the pending admin and extend its TTL.
+pub fn set_pending_admin(env: &Env, pending: &Address) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::PendingAdmin, pending);
+    bump_persistent(env, &DataKey::PendingAdmin);
+}
+
+/// Clear the pending admin; returns true if one existed.
+pub fn clear_pending_admin(env: &Env) -> bool {
+    let key = DataKey::PendingAdmin;
+    if env.storage().persistent().has(&key) {
+        env.storage().persistent().remove(&key);
+        true
+    } else {
+        false
+    }
 }
 
 pub fn get_oracle(env: &Env) -> Result<Address, SplitStreamError> {
@@ -142,6 +199,20 @@ pub fn get_token(env: &Env) -> Result<Address, SplitStreamError> {
 
 pub fn set_token(env: &Env, token: &Address) {
     env.storage().instance().set(&DataKey::Token, token);
+}
+
+/// Optional recipient for fixed-split rounding dust.
+pub fn get_dust_sink(env: &Env) -> Option<Address> {
+    env.storage()
+        .instance()
+        .get::<DataKey, Address>(&DataKey::DustSink)
+}
+
+pub fn set_dust_sink(env: &Env, sink: Option<&Address>) {
+    match sink {
+        Some(addr) => env.storage().instance().set(&DataKey::DustSink, addr),
+        None => env.storage().instance().remove(&DataKey::DustSink),
+    }
 }
 
 /// Total of every contributor's outstanding pull-payment balance.
@@ -343,6 +414,21 @@ pub fn set_sweep_request(env: &Env, request: &SweepRequestData) {
         .persistent()
         .set(&DataKey::SweepRequest, request);
     bump_persistent(env, &DataKey::SweepRequest);
+}
+
+/// Whether new deposits are paused (incident switch); false until set.
+pub fn get_deposits_paused(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get::<DataKey, bool>(&DataKey::DepositsPaused)
+        .unwrap_or(false)
+}
+
+/// Set the deposit pause switch in instance storage.
+pub fn set_deposits_paused(env: &Env, paused: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::DepositsPaused, &paused);
 }
 
 /// Configured sweep timelock in seconds. Defaults to `SWEEP_TIMELOCK_SECS`

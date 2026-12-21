@@ -5,6 +5,11 @@
 
 use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Vec};
 
+/// Maximum Merkle proof length accepted by verification, in siblings. A proof
+/// of 32 siblings covers a tree of up to `2^32` (~4 billion) leaves. Exported
+/// so SDK clients can mirror the cap before submitting a proof.
+pub const MAX_PROOF_LEN: u32 = 32;
+
 /// Hash of a `(contributor, amount)` manifest entry.
 ///
 /// Concatenates the XDR encoding of `(contributor, amount)` and SHA-256s it.
@@ -30,6 +35,11 @@ pub fn verify_proof(
     proof: &Vec<BytesN<32>>,
     root: &BytesN<32>,
 ) -> bool {
+    // Cheap length cap before the hashing loop: an unbounded proof vector can
+    // exhaust the invocation budget without ever matching a root.
+    if proof.len() > MAX_PROOF_LEN {
+        return false;
+    }
     let mut hash = leaf.clone();
     for sibling in proof.iter() {
         hash = hash_pair(env, &hash, &sibling);

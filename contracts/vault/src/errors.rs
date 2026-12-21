@@ -57,4 +57,11 @@ pub enum SplitStreamError {
     RetirementGracePeriodActive = 24,
     /// The fixed-share list repeats a recipient address.
     DuplicateRecipient = 25,
+    /// No admin transfer is pending; `accept_admin` has nothing to accept.
+    NoPendingAdmin = 26,
+    /// New deposits are paused while an incident is investigated.
+    DepositsPaused = 27,
+    /// `initialize` was given a challenge window outside
+    /// `MIN_CHALLENGE_WINDOW_SECS..=MAX_CHALLENGE_WINDOW_SECS`.
+    InvalidChallengeWindow = 28,
 }

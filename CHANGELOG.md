@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Configurable challenge window.** `initialize` takes a fourth argument,
+  `challenge_window_secs: Option<u64>`. `None` keeps the 24h default
+  (`DEFAULT_CHALLENGE_WINDOW_SECS = 86_400`); a value outside
+  `MIN_CHALLENGE_WINDOW_SECS = 3_600` – `MAX_CHALLENGE_WINDOW_SECS = 2_592_000`
+  fails with the new `InvalidChallengeWindow` (28). Claims, root replacement,
+  `get_claim_context` and the internal deadline helpers all read the stored
+  value; new view `get_challenge_window_secs`. Vaults initialized before this
+  change have no stored window and keep 24h.
+- Property tests for fixed-split truncation dust: random share tables and
+  amounts check every recipient's exact share, that credited plus dust equals
+  the distributed amount, and that dust stays below the recipient count.
+- `SECURITY.md`: "Incident response: disputed root" runbook with a timeline,
+  procedure and a decision matrix for `ClaimsAlreadyStarted`,
+  `ChallengeWindowClosed` and `RootAlreadyReplaced`.
+
 ### Changed
+
+- **Breaking for callers of `initialize`:** the new `challenge_window_secs`
+  argument must be passed (`None` for the default). With stellar-cli, omit
+  `--challenge_window_secs`.
 
 - `configure_fixed_shares` now rejects duplicate recipients with
   `DuplicateRecipient` (20) instead of splitting one address across entries.
@@ -16,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Merkle proofs are length-capped.** `MAX_PROOF_LEN = 32` (siblings, covering
+  up to `2^32` leaves) is exported from `merkle.rs` and re-exported at the crate
+  root for SDK clients to mirror. `credit_claim` rejects longer proofs with
+  `InvalidProof` before hashing, and `verify_proof` refuses them before its
+  loop, so an oversized vector can no longer burn the invocation budget. The
+  frozen leaf format and sorted-pair hashing are unchanged.
 - **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans
   the checkout for committed binaries, trojan-source Unicode controls, hidden
   base64/hex payloads, pipe-to-shell downloads, `eval` on decoded data,
@@ -56,6 +83,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Side-by-side comparison of the three settlement strategies (Merkle-proof
+  claims, fixed basis-point waterfalls, linear vesting streams) in
+  [protocol mechanics](docs/protocol-mechanics.md#side-by-side-comparison):
+  trigger, auth, timing, pull vs push, liability counter and failure modes,
+  plus a "choose this when" paragraph per strategy, linked from the
+  [introduction](docs/introduction.md).
+- Composite claim-status view `get_claim_status(contributor, cycle_id)`
+  returning `ClaimStatus { cycle_posted, claimed, credited_amount, claims_open,
+  deadline }` in one read-only call (no TTL bump, no event). An unposted cycle
+  is reported explicitly with `cycle_posted = false` and `deadline = 0`.
+- Configurable fixed-split dust sink: the admin-gated `set_dust_sink`
+  (`Some(address)` / `None`) emits `dust_sink_configured`, rejects the vault's
+  own address with `InvalidAmount`, and stores the sink in persistent
+  `DustSink`. When set, `distribute_fixed` / `admin_distribute_fixed` credit the
+  integer-division remainder to the sink's pull-payment balance (so
+  `get_total_credited` rises by the credited dust and the sink withdraws it with
+  `withdraw`); when unset, dust stays free in the vault unchanged.
 - `get_metadata()` read-only view returning a compile-time `ContractMetadata`:
   `name` includes `SplitStreamVault`, `version` is the crate semantic version
   `0.1.0` shared with `get_version()`, and `author` is `SplitStream Labs`. No
@@ -71,6 +115,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   append-only `TooManyFixedShares` error 21 when exceeded. At the cap one
   `distribute_fixed` call was measured at ~2.6M CPU instructions and ~0.72MB
   memory in the SDK test estimator.
+- **Sweep request visibility.** New read-only view `get_sweep_request()`
+  returns the pending `SweepRequestData` (`to`, `amount`, `requested_at`,
+  `timelock_secs`) or `None`, and `SweepRequestData::ready_at()` derives the
+  earliest executable timestamp as `requested_at + timelock_secs` (never
+  stored). The view performs no storage write, emits no event and does not bump
+  TTLs; it never exposes a request that has been cancelled or executed.
+- **Oracle rotation.** New admin-gated `set_oracle(new_oracle)` replaces the
+  oracle key, emits `oracle_changed(old_oracle, new_oracle)` and bumps the
+  instance TTL. The old oracle immediately loses authorization for
+  `post_cycle_root` and `distribute_fixed`; the new oracle can post any
+  unposted cycle, and existing cycle, claim, balance, share, vesting and sweep
+  state is preserved.
+- **Two-step admin handover.** New admin-gated `transfer_admin(new_admin)`
+  records `PendingAdmin` in persistent storage (TTL-extended) and emits
+  `admin_transfer_started(admin, new_admin)`; new `accept_admin()` requires the
+  pending admin's authorization, swaps the admin, clears the pending entry and
+  emits `admin_transfer_accepted(previous_admin, new_admin)`. The old admin
+  keeps all powers until acceptance, a second `transfer_admin` overwrites the
+  pending admin, and `accept_admin` with nothing pending fails with the new
+  appended error `NoPendingAdmin` (26).
+- **Contract version view.** New read-only `get_version() -> u32` returns the
+  compile-time semantic version packed as `(major << 16) | (minor << 8) | patch`
+  (`0x0000_0100` for `0.1.0`), backed by the public `CONTRACT_VERSION_*`
+  constants that mirror `contracts/vault/Cargo.toml`. It performs no storage
+  write, emits no event and does not bump TTLs.
+- Read-only view `get_next_sweep_at()` returns
+  `Some(requested_at + timelock_secs)` (the timelock captured in the request,
+  via `SweepRequestData::ready_at()`) while a sweep request is pending
+  and `None` otherwise (never requested, cancelled or executed).
+- Incident switch `set_deposits_paused(bool)`: admin-only, emits
+  `deposits_paused_changed`. While paused, `deposit` fails with the new
+  `DepositsPaused` (27) error while claims, withdrawals, vesting and sweeps
+  keep working. The flag lives in instance storage and the `SECURITY.md`
+  incident runbook references it.
+- `vesting_created` now carries `previous_claimed` in its topic fields (`0` on
+  first creation, the preserved claimed amount on re-creation); the topic name
+  is unchanged.
+- `fixed_shares_configured` now carries the recipient count and total bps
+  (both computed from the validated list) instead of the share list payload;
+  a rejected configuration emits nothing.
 - Redeployed the hardened contract to Testnet at
   `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` (admin
   `GDTEFWNE6KIWYKU4GIVINPIIQ26E2ZMNCHCQOHFUIEFV3E4UJWVROB54`, oracle
@@ -123,6 +207,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pending request still succeeds and emits nothing.
 - `SweepRequestData` gains `timelock_secs`, captured from the configured sweep
   timelock at request time.
+- **`credit_claim` returns the credited amount.** The signature is now
+  `credit_claim(contributor, cycle_id, amount, proof) -> Result<i128,
+  SplitStreamError>`, returning the `amount` credited on success so callers do
+  not need a follow-up `get_balance`. Reviewed against the frozen-surface
+  rule: the `claim_credited` event payload, the error set and every error path
+  are unchanged, and callers that ignore the return value keep working. SDK
+  and indexer impact: clients can use the returned `i128` directly (and must
+  not read an amount on error); the indexer's event decoding is unaffected
+  because the topic tuple is untouched. Documented in
+  `docs/contract-reference.md`.
 - Dependencies and tooling aligned on `soroban-sdk` 28.0.0 and `stellar-cli`
   28.1.0 (CI previously pinned CLI 27.1.0 while Cargo resolved SDK 28.0.0, and
   the docs still advertised 27.0.6). SDK 28 refuses to emit a contract artifact
