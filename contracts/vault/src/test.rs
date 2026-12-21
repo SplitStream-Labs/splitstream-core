@@ -1286,6 +1286,36 @@ mod fixed_vesting_sweep {
     }
 
     #[test]
+    fn sweep_to_vault_address_is_rejected() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        // Requesting a sweep to the vault's own address is explicitly rejected.
+        assert_eq!(
+            t.client().try_request_sweep(&t.contract_id, &1_000),
+            Err(Ok(SplitStreamError::InvalidAmount))
+        );
+        // No request is pending after the rejection.
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+        // No event was emitted for the rejected sweep to vault.
+        let events = t.env.events().all().filter_by_contract(&t.contract_id);
+        assert!(events.events().is_empty());
+        // A subsequent normal request (to a different address) works fine.
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &2_500);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_500);
+    }
+}
+mod sweep_status {
+    use super::*;
+
+    #[test]
     fn next_sweep_at_is_none_without_a_pending_request() {
         let t = setup();
         assert_eq!(t.client().get_next_sweep_at(), None);
