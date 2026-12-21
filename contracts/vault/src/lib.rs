@@ -47,9 +47,10 @@ use soroban_sdk::{
 };
 
 pub use crate::errors::SplitStreamError;
+pub use crate::merkle::MAX_PROOF_LEN;
 use crate::types::*;
 pub use crate::types::{
-    AvailableFundsBreakdown, ClaimContext, ContractMetadata, CycleInfo, Liabilities,
+    AvailableFundsBreakdown, ClaimContext, ClaimStatus, ContractMetadata, CycleInfo, Liabilities,
     SweepRequestData, VestingData,
 };
 
@@ -74,13 +75,21 @@ pub struct SplitStreamVault;
 
 #[contractimpl]
 impl SplitStreamVault {
-    /// One-time initialization. Stores the admin, oracle (CI relay) and the
-    /// SEP-41 token in instance storage.
+    /// One-time initialization. Stores the admin, oracle (CI relay), the
+    /// SEP-41 token and the challenge window in instance storage.
+    ///
+    /// `challenge_window_secs` is the dispute period between posting a cycle
+    /// root and claims opening. `None` uses the default of 86,400 seconds
+    /// (24h), the window every earlier deployment has. `Some(secs)` must be
+    /// within `MIN_CHALLENGE_WINDOW_SECS..=MAX_CHALLENGE_WINDOW_SECS`
+    /// (1 hour to 30 days), otherwise `InvalidChallengeWindow`. The window is
+    /// fixed for the life of the deployment.
     pub fn initialize(
         env: Env,
         admin: Address,
         oracle: Address,
         token: Address,
+        challenge_window_secs: Option<u64>,
     ) -> Result<(), SplitStreamError> {
         // Checked before `require_auth` so a second call reports the real
         // reason for the failure rather than an auth trap for a different key.
@@ -88,9 +97,15 @@ impl SplitStreamVault {
             return Err(SplitStreamError::AlreadyInitialized);
         }
         admin.require_auth();
+        let window = challenge_window_secs.unwrap_or(types::DEFAULT_CHALLENGE_WINDOW_SECS);
+        if !(types::MIN_CHALLENGE_WINDOW_SECS..=types::MAX_CHALLENGE_WINDOW_SECS).contains(&window)
+        {
+            return Err(SplitStreamError::InvalidChallengeWindow);
+        }
         storage::set_admin(&env, &admin);
         storage::set_oracle(&env, &oracle);
         storage::set_token(&env, &token);
+        storage::set_challenge_window_secs(&env, window);
         storage::set_schema_version(&env, storage::CURRENT_SCHEMA_VERSION);
         storage::bump_instance(&env);
 
@@ -172,9 +187,10 @@ impl SplitStreamVault {
     /// (admin-gated — deliberately not the oracle, so the automated relay
     /// cannot override its own dispute window).
     ///
-    /// Fails once claims have started, once the 24h window has closed, or on a
+    /// Fails once claims have started, once the challenge window has closed
+    /// (`posted_at + get_challenge_window_secs()`, default 24h), or on a
     /// second replacement. The original `posted_at` is preserved: the window
-    /// bounds total dispute time to 24h from the original post.
+    /// bounds total dispute time from the original post.
     pub fn challenge_and_replace_root(
         env: Env,
         cycle_id: u64,
@@ -196,7 +212,7 @@ impl SplitStreamVault {
             return Err(SplitStreamError::ClaimsAlreadyStarted);
         }
         let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
-        if elapsed >= types::CHALLENGE_WINDOW_SECS {
+        if elapsed >= storage::get_challenge_window_secs(&env) {
             return Err(SplitStreamError::ChallengeWindowClosed);
         }
         if cycle.replaced {
@@ -226,8 +242,8 @@ impl SplitStreamVault {
     /// Returns the credited amount (the `amount` argument) on success. Error
     /// paths and the `claim_credited` event are unchanged.
     ///
-    /// Enforces the challenge window: claims are rejected until 24h have
-    /// elapsed since `posted_at`. The first successful claim sets
+    /// Enforces the challenge window: claims are rejected until the configured
+    /// window (default 24h) has elapsed since `posted_at`. The first successful claim sets
     /// `claims_started`, making the root final.
     pub fn credit_claim(
         env: Env,
@@ -267,8 +283,16 @@ impl SplitStreamVault {
         fixed_split::configure_fixed_shares(&env, &shares)
     }
 
+    /// Configure (or clear, with `None`) the dust sink that receives
+    /// fixed-split integer-division remainders (admin-gated).
+    pub fn set_dust_sink(env: Env, sink: Option<Address>) -> Result<(), SplitStreamError> {
+        fixed_split::set_dust_sink(&env, sink)
+    }
+
     /// Distribute `amount` to fixed-share recipients (oracle-gated — the
-    /// cycle-automated trigger).
+    /// cycle-automated trigger). When a dust sink is configured, the
+    /// integer-division remainder is credited to it instead of staying free in
+    /// the vault.
     pub fn distribute_fixed(env: Env, amount: i128) -> Result<(), SplitStreamError> {
         fixed_split::distribute_fixed(&env, amount)
     }
@@ -512,7 +536,7 @@ impl SplitStreamVault {
                     Some(c.root),
                     c.total_amount,
                     c.posted_at,
-                    elapsed >= types::CHALLENGE_WINDOW_SECS,
+                    elapsed >= storage::get_challenge_window_secs(&env),
                 )
             }
             None => (None, 0, 0, false),
@@ -524,6 +548,32 @@ impl SplitStreamVault {
             claims_open,
             claimed: storage::get_cycle_claimed(&env, cycle_id, &contributor),
             balance: storage::get_balance(&env, &contributor),
+        }
+    }
+
+    /// Composite claim snapshot for one contributor and cycle: whether the
+    /// cycle is posted, whether this contributor already claimed, their
+    /// credited amount (pull-payment balance), whether claims are open and the
+    /// deadline (`posted_at + CHALLENGE_WINDOW_SECS`). An unposted cycle is
+    /// reported explicitly as `cycle_posted = false`, `claims_open = false`
+    /// and `deadline = 0`. Read-only: no storage writes, no TTL bump and no
+    /// event.
+    pub fn get_claim_status(env: Env, contributor: Address, cycle_id: u64) -> ClaimStatus {
+        let info = storage::get_cycle_info(&env, cycle_id);
+        let window = storage::get_challenge_window_secs(&env);
+        let (cycle_posted, claims_open, deadline) = match info {
+            Some(c) => {
+                let elapsed = env.ledger().timestamp().saturating_sub(c.posted_at);
+                (true, elapsed >= window, c.posted_at.saturating_add(window))
+            }
+            None => (false, false, 0),
+        };
+        ClaimStatus {
+            cycle_posted,
+            claimed: storage::get_cycle_claimed(&env, cycle_id, &contributor),
+            credited_amount: storage::get_balance(&env, &contributor),
+            claims_open,
+            deadline,
         }
     }
 
@@ -642,6 +692,14 @@ impl SplitStreamVault {
     /// write, no TTL bump and no event.
     pub fn get_sweep_request(env: Env) -> Option<SweepRequestData> {
         storage::get_sweep_request(&env).ok()
+    }
+
+    /// This deployment's challenge window in seconds, as set by `initialize`
+    /// (86,400 for deployments initialized before it was configurable).
+    /// Claims open, and `challenge_and_replace_root` closes, at exactly
+    /// `posted_at + window`. Read-only: no storage write and no TTL bump.
+    pub fn get_challenge_window_secs(env: Env) -> u64 {
+        storage::get_challenge_window_secs(&env)
     }
 
     /// Compile-time semantic contract version as

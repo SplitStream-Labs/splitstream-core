@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Configurable challenge window.** `initialize` takes a fourth argument,
+  `challenge_window_secs: Option<u64>`. `None` keeps the 24h default
+  (`DEFAULT_CHALLENGE_WINDOW_SECS = 86_400`); a value outside
+  `MIN_CHALLENGE_WINDOW_SECS = 3_600` – `MAX_CHALLENGE_WINDOW_SECS = 2_592_000`
+  fails with the new `InvalidChallengeWindow` (28). Claims, root replacement,
+  `get_claim_context` and the internal deadline helpers all read the stored
+  value; new view `get_challenge_window_secs`. Vaults initialized before this
+  change have no stored window and keep 24h.
+- Property tests for fixed-split truncation dust: random share tables and
+  amounts check every recipient's exact share, that credited plus dust equals
+  the distributed amount, and that dust stays below the recipient count.
+- `SECURITY.md`: "Incident response: disputed root" runbook with a timeline,
+  procedure and a decision matrix for `ClaimsAlreadyStarted`,
+  `ChallengeWindowClosed` and `RootAlreadyReplaced`.
+
 ### Changed
+
+- **Breaking for callers of `initialize`:** the new `challenge_window_secs`
+  argument must be passed (`None` for the default). With stellar-cli, omit
+  `--challenge_window_secs`.
 
 - `configure_fixed_shares` now rejects duplicate recipients with
   `DuplicateRecipient` (20) instead of splitting one address across entries.
@@ -16,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Merkle proofs are length-capped.** `MAX_PROOF_LEN = 32` (siblings, covering
+  up to `2^32` leaves) is exported from `merkle.rs` and re-exported at the crate
+  root for SDK clients to mirror. `credit_claim` rejects longer proofs with
+  `InvalidProof` before hashing, and `verify_proof` refuses them before its
+  loop, so an oversized vector can no longer burn the invocation budget. The
+  frozen leaf format and sorted-pair hashing are unchanged.
 - **Repository malware scanner and workflow.** `scripts/malware_scan.py` scans
   the checkout for committed binaries, trojan-source Unicode controls, hidden
   base64/hex payloads, pipe-to-shell downloads, `eval` on decoded data,
@@ -56,6 +83,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Side-by-side comparison of the three settlement strategies (Merkle-proof
+  claims, fixed basis-point waterfalls, linear vesting streams) in
+  [protocol mechanics](docs/protocol-mechanics.md#side-by-side-comparison):
+  trigger, auth, timing, pull vs push, liability counter and failure modes,
+  plus a "choose this when" paragraph per strategy, linked from the
+  [introduction](docs/introduction.md).
+- Composite claim-status view `get_claim_status(contributor, cycle_id)`
+  returning `ClaimStatus { cycle_posted, claimed, credited_amount, claims_open,
+  deadline }` in one read-only call (no TTL bump, no event). An unposted cycle
+  is reported explicitly with `cycle_posted = false` and `deadline = 0`.
+- Configurable fixed-split dust sink: the admin-gated `set_dust_sink`
+  (`Some(address)` / `None`) emits `dust_sink_configured`, rejects the vault's
+  own address with `InvalidAmount`, and stores the sink in persistent
+  `DustSink`. When set, `distribute_fixed` / `admin_distribute_fixed` credit the
+  integer-division remainder to the sink's pull-payment balance (so
+  `get_total_credited` rises by the credited dust and the sink withdraws it with
+  `withdraw`); when unset, dust stays free in the vault unchanged.
 - `get_metadata()` read-only view returning a compile-time `ContractMetadata`:
   `name` includes `SplitStreamVault`, `version` is the crate semantic version
   `0.1.0` shared with `get_version()`, and `author` is `SplitStream Labs`. No
@@ -141,6 +185,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Issue templates, a PR template with the vault non-negotiables checklist,
   `CODEOWNERS` for protocol-critical files, and Dependabot configuration.
 - `rust-toolchain.toml` and `.editorconfig`; `CHANGELOG.md`.
+- Repository malware scanner and workflow: `scripts/malware_scan.py` is a
+  dependency-free Python scanner run by `.github/workflows/malware-scan.yml`
+  on push, pull request (changed files against the base branch) and a weekly
+  schedule. It looks for committed binaries, invisible/bidirectional Unicode
+  controls, encoded payloads, downloads piped into a shell, eval on decoded
+  data, install hooks and `build.rs` network access, Python import hijacks,
+  untrusted GitHub event data in workflow `run:` blocks (error) and actions not
+  pinned to a full commit SHA (warning), and uploads `malware-report.json` as
+  the `malware-report` artifact. Developers should run
+  `python3 scripts/malware_scan.py` locally before opening a PR (`--strict`
+  makes warnings fail; the workflow fails on errors only), and add reviewed
+  exceptions to `.malware-scan-allowlist` as `path:rule # reason` — never
+  directories, and always explain the reason in the PR. See
+  `docs/security-scanning.md`.
 
 ### Changed
 

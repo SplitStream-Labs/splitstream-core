@@ -2,8 +2,8 @@
 
 ## Contributors
 
-1. **When can I claim my cycle payout?** After `posted_at + 86_400` seconds. Check `is_claims_open` or `get_cycle_info`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window).
-2. **Why does `credit_claim` return `ClaimsNotYetOpen` (13)?** The 24-hour challenge window has not elapsed yet. See [errors](contract-reference.md#errors).
+1. **When can I claim my cycle payout?** After `posted_at` plus the challenge window (`get_challenge_window_secs`, 86,400 seconds by default). Check `is_claims_open` or `get_cycle_info`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window).
+2. **Why does `credit_claim` return `ClaimsNotYetOpen` (13)?** The challenge window (24 hours by default) has not elapsed yet. See [errors](contract-reference.md#errors).
 3. **Why does `credit_claim` return `InvalidProof` (7)?** The proof does not match the stored root; rebuild it against the current manifest. See [Merkle claim](protocol-mechanics.md#worked-example-a-merkle-claim).
 4. **Can I claim twice for one cycle?** No. `CycleClaimed(cycle_id, contributor)` rejects a second claim with `AlreadyClaimed` (6).
 5. **How do I receive my payout?** Claim credits your pull-payment balance, then `withdraw(contributor)` transfers the tokens. See [contract functions](contract-reference.md#public-functions).
@@ -26,6 +26,6 @@
 16. **How do I read claim eligibility in one call?** Use the read-only views in the [contract reference](contract-reference.md#public-functions).
 17. **Which event topics are frozen?** All event topic names in the [contract reference](contract-reference.md#public-functions). See the [event schema](contract-reference.md#event-schema-for-indexers).
 18. **How is a leaf hash built?** `sha256(contributor.to_xdr(env) ++ amount.to_xdr(env))` with sorted-pair siblings. See [CONTRIBUTING.md](../CONTRIBUTING.md#merkle-leaf-format--frozen).
-19. **What is the claim deadline?** `posted_at + 86_400`. See `get_cycle_info`.
+19. **What is the claim deadline?** `posted_at + get_challenge_window_secs()` (86,400 by default). See `get_cycle_info`.
 20. **Can I compute payout shares off-chain?** Yes: `share = amount * bps / 10_000`, truncated per recipient. See [fixed splits](protocol-mechanics.md#worked-example-fixed-splits-and-dust).
 21. **How much vesting is left?** Call `get_vesting_remaining(contributor)`: it returns `total - claimed`, floored at zero, and `0` when there is no schedule. `get_fixed_share(recipient)` returns a recipient's basis points (`None` when unconfigured or absent), and `get_admin()` / `get_oracle()` return the stored keys. See [contract functions](contract-reference.md#public-functions).

@@ -6,7 +6,7 @@ use soroban_sdk::{Address, BytesN, Env, MuxedAddress, Symbol, Vec};
 use crate::errors::SplitStreamError;
 use crate::merkle;
 use crate::storage;
-use crate::types::{CHALLENGE_WINDOW_SECS, EVENT_CLAIM_CREDITED, EVENT_WITHDRAWN};
+use crate::types::{EVENT_CLAIM_CREDITED, EVENT_WITHDRAWN};
 
 /// Whether claims are open for a cycle under the same rule `credit_claim`
 /// enforces. Unposted cycles are not open.
@@ -15,18 +15,21 @@ pub(crate) fn is_claims_open(env: &Env, cycle_id: u64) -> bool {
     match storage::get_cycle_info(env, cycle_id) {
         Some(cycle) => {
             let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
-            elapsed >= CHALLENGE_WINDOW_SECS
+            elapsed >= storage::get_challenge_window_secs(env)
         }
         None => false,
     }
 }
 
-/// Challenge deadline for a cycle (`posted_at + CHALLENGE_WINDOW_SECS`), or
+/// Challenge deadline for a cycle (`posted_at + challenge window`), or
 /// `None` when the cycle has not been posted.
 #[allow(dead_code)]
 pub(crate) fn get_challenge_deadline(env: &Env, cycle_id: u64) -> Option<u64> {
-    storage::get_cycle_info(env, cycle_id)
-        .map(|cycle| cycle.posted_at.saturating_add(CHALLENGE_WINDOW_SECS))
+    storage::get_cycle_info(env, cycle_id).map(|cycle| {
+        cycle
+            .posted_at
+            .saturating_add(storage::get_challenge_window_secs(env))
+    })
 }
 
 /// Credit a contributor's claimable balance for a cycle.
@@ -63,12 +66,19 @@ pub(crate) fn credit_claim(
     // Enforcement point for the dispute window — a posted root is not
     // claimable until the full challenge window has elapsed.
     let elapsed = env.ledger().timestamp().saturating_sub(cycle.posted_at);
-    if elapsed < CHALLENGE_WINDOW_SECS {
+    if elapsed < storage::get_challenge_window_secs(env) {
         return Err(SplitStreamError::ClaimsNotYetOpen);
     }
 
     if storage::get_cycle_claimed(env, cycle_id, contributor) {
         return Err(SplitStreamError::AlreadyClaimed);
+    }
+
+    // Cheap O(1) length cap before any hashing loop: a caller-supplied proof
+    // vector longer than MAX_PROOF_LEN could burn the invocation budget inside
+    // `verify_proof` while paying nothing because the call fails.
+    if proof.len() > merkle::MAX_PROOF_LEN {
+        return Err(SplitStreamError::InvalidProof);
     }
 
     let leaf = merkle::leaf_hash(env, contributor, amount);

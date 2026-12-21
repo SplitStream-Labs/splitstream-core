@@ -12,11 +12,11 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 
 | Function | Auth | Parameters | Behavior | Event |
 |---|---|---|---|---|
-| `initialize` | admin | `admin: Address, oracle: Address, token: Address` | One-time setup. Stores admin, oracle and the SEP-41 token in instance storage; bumps instance TTL. | `initialized(admin, oracle, token)` |
+| `initialize` | admin | `admin: Address, oracle: Address, token: Address, challenge_window_secs: Option<u64>` | One-time setup. Stores admin, oracle, the SEP-41 token and the challenge window in instance storage; bumps instance TTL. `None` keeps the 86,400s (24h) default; a value outside 3,600–2,592,000 (1h–30d) fails with `InvalidChallengeWindow` (28). | `initialized(admin, oracle, token)` |
 | `deposit` | `from` | `from: Address, amount: i128` | Pulls `amount` of the token from `from` into the vault. Rejects a paused vault with `DepositsPaused` (27) and `amount <= 0` with `InvalidAmount`. | `deposit(from, amount)` |
 | `post_cycle_root` | oracle | `cycle_id: u64, root: BytesN<32>, total_amount: i128` | Posts a cycle's manifest root. One post per cycle; rejects a repeat with `CycleAlreadyPosted`. Starts the challenge window at the current ledger timestamp. | `cycle_posted(cycle_id, root, total_amount)` with data payload `posted_at` (the topic fields are unchanged, so existing readers keep working) |
-| `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the 24h window. Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window) and the [SDK edge cases](protocol-mechanics.md#dispute-window-edge-cases-for-sdk-authors). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
-| `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` → `i128` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Returns the credited amount (the `amount` argument) on success; error paths are unchanged. Rejects claims before the window closes, double claims, bad proofs, and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
+| `challenge_and_replace_root` | admin | `cycle_id: u64, new_root: BytesN<32>, new_total_amount: i128` | Replaces a cycle root once, inside the challenge window (24h by default). Preserves `posted_at`. See [protocol mechanics](protocol-mechanics.md#the-challenge-window) and the [SDK edge cases](protocol-mechanics.md#dispute-window-edge-cases-for-sdk-authors). | `cycle_root_replaced(cycle_id, new_root, new_total_amount)` |
+| `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` → `i128` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Returns the credited amount (the `amount` argument) on success; error paths are unchanged. Rejects claims before the window closes, double claims, bad proofs, proofs longer than `MAX_PROOF_LEN` (32 siblings, covering up to `2^32` leaves — rejected with `InvalidProof` before any hashing), and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
 | `withdraw` | contributor | `contributor: Address` | Pays out the full claimable balance. Zeroes the stored balance and drops the `CreditedTotal` liability before the token transfer (checks-effects-interactions). Rejects an empty balance with `InsufficientBalance`. Bumps instance TTL. | `withdrawn(contributor, balance)` |
 | `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal` and duplicate recipients (adjacent or not) with `DuplicateRecipient` (25), and emits nothing on rejection. The stored share format is unchanged. Bumps instance TTL. | `fixed_shares_configured(count, total_bps)`; both values are computed from the validated list |
 | `distribute_fixed` | oracle | `amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
@@ -38,8 +38,10 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `get_cycle_root` | none | `cycle_id: u64` → `Option<BytesN<32>>` | Stored Merkle root, or `None` when unposted. Matches `get_cycle_info().root` before and after replacement. | — |
 | `has_claimed` | none | `cycle_id: u64, contributor: Address` → `bool` | Whether this contributor has claimed for this cycle. | — |
 | `get_claim_context` | none | `cycle_id: u64, contributor: Address` → `ClaimContext` | Single-snapshot read: `root`, `total_amount`, `posted_at`, `claims_open`, `claimed`, `balance`. No writes and no TTL bump. | — |
+| `get_claim_status` | none | `contributor: Address, cycle_id: u64` → `ClaimStatus` | Composite read-only claim view: `cycle_posted`, `claimed`, `credited_amount` (the contributor's pull-payment balance, same as `get_balance`), `claims_open` and `deadline` (`posted_at + 86_400`). An unposted cycle reports `cycle_posted = false`, `claims_open = false`, `deadline = 0`. No writes, no TTL bump and no event. | — |
 | `get_metadata` | none | — → `ContractMetadata` | Compile-time contract identity: `name` (`"SplitStreamVault"`), `version` (the crate's semantic version, `0.1.0`, shared with `get_version()`), `author` (`"SplitStream Labs"`). Values are compile-time constants: no storage read/write, no auth and no TTL bump. | — |
 | `get_sweep_timelock` | none | — → `u64` | Configured sweep timelock in seconds; returns `SWEEP_TIMELOCK_SECS` (259 200 = 72h) when `set_sweep_timelock` has never been called. | — |
+| `get_challenge_window_secs` | none | — → `u64` | Challenge window in seconds, fixed at `initialize`; returns `DEFAULT_CHALLENGE_WINDOW_SECS` (86 400 = 24h) when the vault never stored one. Read-only. | — |
 | `get_vesting` | none | `contributor: Address` → `Option<VestingData>` | `total`, `claimed`, `start_ledger`, `duration_ledgers`. | — |
 | `get_vesting_remaining` | none | `contributor: Address` → `i128` | `total - claimed`, floored at zero, for the contributor's vesting schedule; `0` when there is no schedule. Canonical replacement for recomputing the difference client-side. No writes, no TTL bump, no event. | — |
 | `get_fixed_shares` | none | — → `Vec<(Address, u32)>` | The configured split list; empty when never configured. | — |
@@ -61,7 +63,7 @@ state-changing entry points, each calling `require_auth()` on one address, and
 
 | Function | Required signer | What the signer gates and why |
 |---|---|---|
-| `initialize` | admin (the `admin` argument) | One-time setup of admin, oracle and token. The `admin` argument must sign. `AlreadyInitialized` is checked before `require_auth`, so a second call reports that error rather than an auth trap. |
+| `initialize` | admin (the `admin` argument) | One-time setup of admin, oracle, token and challenge window. The `admin` argument must sign. `AlreadyInitialized` is checked before `require_auth`, so a second call reports that error rather than an auth trap. |
 | `deposit` | contributor (the `from` argument) | Only the token owner can pull its tokens into the vault: `deposit` calls `token.transfer(from -> vault)` and `from` must authorize the pull. |
 | `post_cycle_root` | oracle | Only the CI relay commits a cycle's payout-manifest root. |
 | `challenge_and_replace_root` | admin | Maintainers, not the relay, control the single in-window correction; the oracle cannot override its own dispute window. |
@@ -163,9 +165,17 @@ Notes:
   `CycleClaimedTotal(cycle_id)`: cumulative claims may not exceed
   `total_amount`, so a root whose leaves sum higher than the posted total cannot
   over-pay.
+- Proof length is capped by `MAX_PROOF_LEN = 32` (`contracts/vault/src/merkle.rs`),
+  exported as `splitstream_vault::merkle::MAX_PROOF_LEN` and re-exported at the
+  crate root for SDK clients to mirror. 32 siblings cover a tree of up to
+  `2^32` (~4 billion) leaves. The check is a cheap `len()` comparison performed
+  in `credit_claim` (and again in `verify_proof`) before any hashing loop: a
+  longer proof returns `InvalidProof` (7) immediately, so a caller cannot burn
+  the invocation budget on hashing an oversized vector. The frozen leaf format
+  and sorted-pair hashing are unchanged.
 - Instance TTL is bumped by every state-changing function: `initialize`,
   `deposit`, `post_cycle_root`, `challenge_and_replace_root`, `credit_claim`,
-  `withdraw`, `configure_fixed_shares`, `distribute_fixed`,
+  `withdraw`, `configure_fixed_shares`, `set_dust_sink`, `distribute_fixed`,
   `admin_distribute_fixed`, `create_vesting`, `claim_vested`, `request_sweep`,
   `execute_sweep`, `cancel_sweep`, `set_sweep_timelock`, `set_deposits_paused`.
   A lapsed instance makes every entry point unreachable, including reads, so no
@@ -212,9 +222,16 @@ site uses the constant. Topic strings are frozen ABI:
 `EVENT_INITIALIZED`, `EVENT_DEPOSIT`, `EVENT_CYCLE_POSTED`,
 `EVENT_CYCLE_ROOT_REPLACED`, `EVENT_CLAIM_CREDITED`, `EVENT_WITHDRAWN`,
 `EVENT_FIXED_SHARES_CONFIGURED`, `EVENT_FIXED_DISTRIBUTED`,
+`EVENT_DUST_SINK_CONFIGURED`,
 `EVENT_VESTING_CREATED`, `EVENT_VESTED_CLAIMED`, `EVENT_SWEEP_REQUESTED`,
 `EVENT_SWEEP_EXECUTED`, `EVENT_SWEEP_CANCELLED`,
 `EVENT_SWEEP_TIMELOCK_CHANGED`, `EVENT_DEPOSITS_PAUSED_CHANGED`.
+
+Example client check: `get_claim_status(contributor, cycle_id)` returns the
+claimer's whole state — `cycle_posted`, `claimed`, `credited_amount`,
+`claims_open` and `deadline` — in one simulation, replacing the separate
+`has_claimed`, `get_balance` and `get_cycle_info` calls. An unposted cycle is
+explicit (`cycle_posted = false`, `deadline = 0`) rather than an error.
 
 Example client check: `get_claim_context(1, contributor)` returns `root`,
 `claims_open`, `claimed` and `balance` in one simulation. Before this view a
@@ -233,7 +250,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 4 | `CycleAlreadyPosted` | A root has already been posted for this cycle. |
 | 5 | `CycleNotFound` | No cycle exists for this id. |
 | 6 | `AlreadyClaimed` | This contributor has already claimed for this cycle. |
-| 7 | `InvalidProof` | The submitted Merkle proof does not match the stored root. |
+| 7 | `InvalidProof` | The submitted Merkle proof does not match the stored root, or is longer than `MAX_PROOF_LEN` (32 siblings). |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. |
 | 9 | `InvalidShareTotal` | The fixed-share basis points do not sum to 10 000. |
 | 10 | `SweepNotReady` | The sweep timelock (72h default, or the configured value captured by the request) has not elapsed. |
@@ -254,6 +271,7 @@ client needed separate calls to `get_cycle_info`, `has_claimed` and
 | 25 | `DuplicateRecipient` | `configure_fixed_shares` repeats a recipient address. | Remove the duplicate entry. |
 | 26 | `NoPendingAdmin` | `accept_admin` called with no pending admin transfer. | Have the current admin call `transfer_admin` first. |
 | 27 | `DepositsPaused` | New deposits are paused by the admin incident switch. |
+| 28 | `InvalidChallengeWindow` | `initialize` got a challenge window outside 3 600–2 592 000 seconds (1h–30d). |
 
 `Unauthorized` (3) is declared but no function returns it: authorization is
 enforced by `require_auth`, which aborts the invocation rather than returning an
@@ -370,7 +388,7 @@ TTL additions:
 | 4 | `CycleAlreadyPosted` | A root already exists for this cycle id. | Use a new cycle id. | Maintainer |
 | 5 | `CycleNotFound` | No cycle exists for this id. | Check the cycle id or wait for posting. | Client |
 | 6 | `AlreadyClaimed` | Contributor already claimed for this cycle. | Do not claim again. | Client |
-| 7 | `InvalidProof` | Proof does not match the stored root or leaf encoding. | Rebuild the proof from the current manifest. | Client |
+| 7 | `InvalidProof` | Proof does not match the stored root or leaf encoding, or exceeds `MAX_PROOF_LEN` (32) siblings. | Rebuild the proof from the current manifest and keep it within `MAX_PROOF_LEN`. | Client |
 | 8 | `InsufficientBalance` | No claimable balance to withdraw. | Claim first or check `get_balance`. | Client |
 | 9 | `InvalidShareTotal` | Fixed shares do not sum to 10,000 bps. | Fix the share list. | Maintainer |
 | 10 | `SweepNotReady` | Sweep timelock not elapsed. | Wait until `get_next_sweep_at()` returns a timestamp at or before the current ledger timestamp (`requested_at + timelock_secs`; default 259_200 = 72h; floor 86_400 = 24h). | Maintainer |
@@ -389,6 +407,7 @@ TTL additions:
 | 23 | `CycleRetired` | The cycle was retired by the admin. | Use a new cycle. | Client |
 | 24 | `RetirementGracePeriodActive` | The 30-day retirement grace period has not elapsed. | Wait until `posted_at + 2_592_000`. | Client |
 | 27 | `DepositsPaused` | New deposits are paused. | Wait for the admin to call `set_deposits_paused(false)` or check the pause status with the admin. | Client |
+| 28 | `InvalidChallengeWindow` | `initialize` got a challenge window outside `MIN_CHALLENGE_WINDOW_SECS = 3_600` – `MAX_CHALLENGE_WINDOW_SECS = 2_592_000`. | Pass a value in range, or `None` for the 24h default. | Maintainer |
 
 The script `scripts/check_error_docs.py` checks this table covers every variant
 and discriminant in `contracts/vault/src/errors.rs`.
@@ -413,6 +432,7 @@ and discriminant in `contracts/vault/src/errors.rs`.
 | `FixedShares` | persistent | `configure_fixed_shares` | `PERSISTENT_TTL_LEDGERS` |
 | `Vesting(Address)` | persistent | `create_vesting`, `claim_vested` | `PERSISTENT_TTL_LEDGERS` |
 | `SweepRequest` | persistent | `request_sweep` (cleared by `execute_sweep`/`cancel_sweep`) | `PERSISTENT_TTL_LEDGERS` |
+| `DustSink` | persistent | `set_dust_sink` | `PERSISTENT_TTL_LEDGERS` |
 
 `SweepRequest` is persistent because the 72-hour timelock is longer than the
 temporary-storage maximum TTL (~17,280 ledgers, about one day on Mainnet). The

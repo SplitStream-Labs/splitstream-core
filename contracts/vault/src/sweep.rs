@@ -33,12 +33,21 @@ impl SweepRequestData {
 /// admin-controlled — but the timelock restarts from the new request time.
 /// The configured timelock is captured into the request so a later change to
 /// the setting cannot shorten this request's remaining wait.
+///
+/// The sweep recipient cannot be the vault's own address, as that would create
+/// a no-op that consumes the request and is confusing. Such requests are
+/// rejected as `InvalidAmount`.
 pub(crate) fn request_sweep(env: &Env, to: &Address, amount: i128) -> Result<(), SplitStreamError> {
     let admin = storage::get_admin(env)?;
     admin.require_auth();
     storage::bump_instance(env);
 
     if amount <= 0 {
+        return Err(SplitStreamError::InvalidAmount);
+    }
+
+    let contract = env.current_contract_address();
+    if to == &contract {
         return Err(SplitStreamError::InvalidAmount);
     }
 

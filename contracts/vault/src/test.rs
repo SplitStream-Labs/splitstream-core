@@ -17,13 +17,13 @@ use soroban_sdk::{
 
 use crate::errors::SplitStreamError;
 use crate::fixed_split::MAX_FIXED_SHARES;
-use crate::merkle::{hash_pair, leaf_hash, verify_proof};
+use crate::merkle::{hash_pair, leaf_hash, verify_proof, MAX_PROOF_LEN};
 use crate::sweep::{MIN_SWEEP_TIMELOCK_SECS, SWEEP_TIMELOCK_SECS};
 use crate::types::{
-    CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT, EVENT_DEPOSITS_PAUSED_CHANGED,
-    EVENT_FIXED_SHARES_CONFIGURED, EVENT_VESTING_CREATED,
+    DEFAULT_CHALLENGE_WINDOW_SECS as CHALLENGE_WINDOW_SECS, EVENT_DEPOSIT,
+    EVENT_DEPOSITS_PAUSED_CHANGED, EVENT_FIXED_SHARES_CONFIGURED, EVENT_VESTING_CREATED,
 };
-use crate::{SplitStreamVault, SplitStreamVaultClient, SweepRequestData};
+use crate::{ClaimStatus, SplitStreamVault, SplitStreamVaultClient, SweepRequestData};
 
 /// Test fixture: an initialized vault backed by a mintable SAC.
 ///
@@ -38,6 +38,11 @@ struct TestEnv {
 }
 
 fn setup() -> TestEnv {
+    setup_with_window(None)
+}
+
+/// [`setup`] with an explicit `challenge_window_secs` for `initialize`.
+fn setup_with_window(challenge_window_secs: Option<u64>) -> TestEnv {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
@@ -45,7 +50,12 @@ fn setup() -> TestEnv {
     let token_contract = env.register_stellar_asset_contract_v2(admin.clone());
     let token = token_contract.address();
     let contract_id = env.register(SplitStreamVault, ());
-    SplitStreamVaultClient::new(&env, &contract_id).initialize(&admin, &oracle, &token);
+    SplitStreamVaultClient::new(&env, &contract_id).initialize(
+        &admin,
+        &oracle,
+        &token,
+        &challenge_window_secs,
+    );
     TestEnv {
         env,
         admin,
@@ -263,7 +273,8 @@ mod deposit_claims {
     fn initialize_rejects_second_call() {
         let t = setup();
         assert_eq!(
-            t.client().try_initialize(&t.admin, &t.oracle, &t.token),
+            t.client()
+                .try_initialize(&t.admin, &t.oracle, &t.token, &None),
             Err(Ok(SplitStreamError::AlreadyInitialized))
         );
     }
@@ -441,7 +452,162 @@ mod merkle_tests {
         assert_eq!(root, leaf_hash(&env, &a, 100));
         assert!(claims[0].2.is_empty());
     }
+
+    #[test]
+    fn proof_length_is_capped_at_max_proof_len() {
+        let env = Env::default();
+        let leaf = BytesN::from_array(&env, &[0x01; 32]);
+        let sibling = BytesN::from_array(&env, &[0x02; 32]);
+
+        // A chain of exactly MAX_PROOF_LEN siblings is accepted: build its
+        // root with the same sorted-pair convention and verify it.
+        let mut proof = Vec::new(&env);
+        let mut root = leaf.clone();
+        for _ in 0..MAX_PROOF_LEN {
+            proof.push_back(sibling.clone());
+            root = hash_pair(&env, &root, &sibling);
+        }
+        assert!(verify_proof(&env, &leaf, &proof, &root));
+
+        // One sibling over the cap is rejected before any hashing happens.
+        proof.push_back(sibling.clone());
+        assert!(!verify_proof(&env, &leaf, &proof, &root));
+    }
+
+    #[test]
+    fn claim_rejects_proof_longer_than_max_proof_len() {
+        let t = setup();
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.client().post_cycle_root(&1, &root, &100);
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // Exactly MAX_PROOF_LEN elements passes the cap and fails verification
+        // on content (not on length).
+        let mut at_cap = Vec::new(&t.env);
+        for _ in 0..MAX_PROOF_LEN {
+            at_cap.push_back(BytesN::from_array(&t.env, &[0xAB; 32]));
+        }
+        assert_eq!(
+            t.client().try_credit_claim(&t.admin, &1, &100, &at_cap),
+            Err(Ok(SplitStreamError::InvalidProof))
+        );
+
+        // MAX_PROOF_LEN + 1 elements is rejected with InvalidProof before the
+        // hashing loop.
+        let mut over_cap = at_cap.clone();
+        over_cap.push_back(BytesN::from_array(&t.env, &[0xAB; 32]));
+        assert_eq!(
+            t.client().try_credit_claim(&t.admin, &1, &100, &over_cap),
+            Err(Ok(SplitStreamError::InvalidProof))
+        );
+
+        // A valid proof still works after the rejected attempts.
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+    }
 }
+mod claim_status {
+    use super::*;
+
+    #[test]
+    fn unposted_cycle_reports_explicit_empty_status() {
+        let t = setup();
+        assert_eq!(
+            t.client().get_claim_status(&t.admin, &7),
+            ClaimStatus {
+                cycle_posted: false,
+                claimed: false,
+                credited_amount: 0,
+                claims_open: false,
+                deadline: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn closed_open_and_claimed_states_match_cycle_info() {
+        let t = setup();
+        let posted_at = 1_000_000_u64;
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(posted_at);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        // Closed: one second before the 24h challenge window elapses.
+        t.env
+            .ledger()
+            .set_timestamp(posted_at + CHALLENGE_WINDOW_SECS - 1);
+        assert_eq!(
+            t.client().get_claim_status(&t.admin, &1),
+            ClaimStatus {
+                cycle_posted: true,
+                claimed: false,
+                credited_amount: 0,
+                claims_open: false,
+                deadline: posted_at + CHALLENGE_WINDOW_SECS,
+            }
+        );
+
+        // Open: exactly at the window boundary.
+        t.env
+            .ledger()
+            .set_timestamp(posted_at + CHALLENGE_WINDOW_SECS);
+        let status = t.client().get_claim_status(&t.admin, &1);
+        assert!(status.cycle_posted);
+        assert!(status.claims_open);
+        assert!(!status.claimed);
+        assert_eq!(status.credited_amount, 0);
+        assert_eq!(status.deadline, posted_at + CHALLENGE_WINDOW_SECS);
+
+        // Claimed: flag and credited amount reflect the credit.
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(
+            t.client().get_claim_status(&t.admin, &1),
+            ClaimStatus {
+                cycle_posted: true,
+                claimed: true,
+                credited_amount: 100,
+                claims_open: true,
+                deadline: posted_at + CHALLENGE_WINDOW_SECS,
+            }
+        );
+
+        // Another contributor sees the same cycle state without the claim.
+        let other = Address::generate(&t.env);
+        let status = t.client().get_claim_status(&other, &1);
+        assert!(status.cycle_posted);
+        assert!(status.claims_open);
+        assert!(!status.claimed);
+        assert_eq!(status.credited_amount, 0);
+    }
+
+    #[test]
+    fn get_claim_status_is_read_only() {
+        let t = setup();
+        let (root, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.client().post_cycle_root(&1, &root, &100);
+        let ttl = || {
+            t.env
+                .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl())
+        };
+        let ttl_before = ttl();
+
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+        let _status = t.client().get_claim_status(&t.admin, &1);
+
+        // No TTL bump and no event: the view only reads storage.
+        assert_eq!(ttl(), ttl_before);
+        assert!(t
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&t.contract_id)
+            .events()
+            .is_empty());
+    }
+}
+
 mod challenge_window {
     use super::*;
 
@@ -1120,6 +1286,36 @@ mod fixed_vesting_sweep {
     }
 
     #[test]
+    fn sweep_to_vault_address_is_rejected() {
+        let t = setup();
+        fund_vault(&t, 10_000);
+        // Requesting a sweep to the vault's own address is explicitly rejected.
+        assert_eq!(
+            t.client().try_request_sweep(&t.contract_id, &1_000),
+            Err(Ok(SplitStreamError::InvalidAmount))
+        );
+        // No request is pending after the rejection.
+        assert_eq!(
+            t.client().try_execute_sweep(),
+            Err(Ok(SplitStreamError::NoSweepPending))
+        );
+        // No event was emitted for the rejected sweep to vault.
+        let events = t.env.events().all().filter_by_contract(&t.contract_id);
+        assert!(events.events().is_empty());
+        // A subsequent normal request (to a different address) works fine.
+        t.env.ledger().set_timestamp(1_000_000);
+        t.client().request_sweep(&t.oracle, &2_500);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + SWEEP_TIMELOCK_SECS);
+        t.client().execute_sweep();
+        assert_eq!(t.token_balance(&t.oracle), 2_500);
+    }
+}
+mod sweep_status {
+    use super::*;
+
+    #[test]
     fn next_sweep_at_is_none_without_a_pending_request() {
         let t = setup();
         assert_eq!(t.client().get_next_sweep_at(), None);
@@ -1186,8 +1382,7 @@ mod deposits_paused {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), true)
-                        .into_val(&t.env),
+                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), true).into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -1205,8 +1400,7 @@ mod deposits_paused {
                 &t.env,
                 (
                     t.contract_id.clone(),
-                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), false)
-                        .into_val(&t.env),
+                    (Symbol::new(&t.env, EVENT_DEPOSITS_PAUSED_CHANGED), false).into_val(&t.env),
                     ().into_val(&t.env),
                 )
             ]
@@ -1230,17 +1424,17 @@ mod deposits_paused {
         };
         assert_eq!(flag(), Some(true));
 
-        let ttl_after_pause = t.env.as_contract(&t.contract_id, || {
-            t.env.storage().instance().get_ttl()
-        });
+        let ttl_after_pause = t
+            .env
+            .as_contract(&t.contract_id, || t.env.storage().instance().get_ttl());
         assert!(ttl_after_pause >= INSTANCE_TTL_LEDGERS);
 
         // Extending the instance TTL (a bump) preserves the stored flag.
         t.env.as_contract(&t.contract_id, || {
-            t.env.storage().instance().extend_ttl(
-                INSTANCE_TTL_LEDGERS,
-                INSTANCE_TTL_LEDGERS,
-            );
+            t.env
+                .storage()
+                .instance()
+                .extend_ttl(INSTANCE_TTL_LEDGERS, INSTANCE_TTL_LEDGERS);
         });
         assert_eq!(flag(), Some(true));
 
@@ -1957,7 +2151,7 @@ mod auth {
         env.mock_all_auths();
         let contract_id = env.register(SplitStreamVault, ());
         let client = SplitStreamVaultClient::new(&env, &contract_id);
-        client.initialize(&admin, &oracle, &token);
+        client.initialize(&admin, &oracle, &token, &None);
         (env, client, admin, oracle)
     }
 
@@ -2584,6 +2778,8 @@ mod cycle_root_and_ttl {
         let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
         client.configure_fixed_shares(&shares);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
+        client.set_dust_sink(&Some(t.oracle.clone()));
+        assert!(ttl() >= INSTANCE_TTL_LEDGERS);
         client.distribute_fixed(&100);
         assert!(ttl() >= INSTANCE_TTL_LEDGERS);
 
@@ -2680,5 +2876,151 @@ mod views {
         assert_eq!(client.get_oracle(), t.oracle);
         assert!(t.env.events().all().events().is_empty());
         assert_eq!(ttl(), ttl_before);
+    }
+}
+
+/// #3: configurable challenge window.
+mod configurable_challenge_window {
+    use super::*;
+    use crate::types::{
+        DEFAULT_CHALLENGE_WINDOW_SECS, MAX_CHALLENGE_WINDOW_SECS, MIN_CHALLENGE_WINDOW_SECS,
+    };
+
+    const POSTED_AT: u64 = 1_000_000;
+    const WINDOW: u64 = 7_200; // 2 hours, well below the 24h default
+
+    #[test]
+    fn default_window_is_24h_when_none() {
+        let t = setup();
+        assert_eq!(
+            t.client().get_challenge_window_secs(),
+            DEFAULT_CHALLENGE_WINDOW_SECS
+        );
+        assert_eq!(DEFAULT_CHALLENGE_WINDOW_SECS, 86_400);
+    }
+
+    #[test]
+    fn deployment_without_stored_window_reads_the_default() {
+        // A contract initialized before the window was configurable has no
+        // `ChallengeWindowSecs` key; it must keep enforcing 24h.
+        let t = setup_with_window(Some(WINDOW));
+        t.env.as_contract(&t.contract_id, || {
+            t.env
+                .storage()
+                .instance()
+                .remove(&crate::storage::DataKey::ChallengeWindowSecs);
+        });
+        assert_eq!(
+            t.client().get_challenge_window_secs(),
+            DEFAULT_CHALLENGE_WINDOW_SECS
+        );
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(POSTED_AT);
+        t.client().post_cycle_root(&1, &root, &100);
+        t.env.ledger().set_timestamp(POSTED_AT + WINDOW);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+    }
+
+    #[test]
+    fn custom_window_opens_claims_at_exactly_posted_at_plus_window() {
+        let t = setup_with_window(Some(WINDOW));
+        assert_eq!(t.client().get_challenge_window_secs(), WINDOW);
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(POSTED_AT);
+        t.client().post_cycle_root(&1, &root, &100);
+
+        t.env.ledger().set_timestamp(POSTED_AT + WINDOW - 1);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+        assert!(!t.client().get_claim_context(&1, &t.admin).claims_open);
+
+        t.env.ledger().set_timestamp(POSTED_AT + WINDOW);
+        assert!(t.client().get_claim_context(&1, &t.admin).claims_open);
+        t.client()
+            .credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin));
+        assert_eq!(t.client().get_balance(&t.admin), 100);
+    }
+
+    #[test]
+    fn custom_window_closes_replacement_at_exactly_posted_at_plus_window() {
+        let t = setup_with_window(Some(WINDOW));
+        let (root, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        let (root2, _) = build_manifest(&t.env, &[(t.admin.clone(), 200)]);
+        let (root3, _) = build_manifest(&t.env, &[(t.admin.clone(), 300)]);
+
+        // Last second inside the window: replacement allowed.
+        t.env.ledger().set_timestamp(POSTED_AT);
+        t.client().post_cycle_root(&1, &root, &100);
+        t.env.ledger().set_timestamp(POSTED_AT + WINDOW - 1);
+        t.client().challenge_and_replace_root(&1, &root2, &200);
+
+        // At exactly posted_at + window it is closed (on a fresh cycle).
+        t.env.ledger().set_timestamp(POSTED_AT);
+        t.client().post_cycle_root(&2, &root, &100);
+        t.env.ledger().set_timestamp(POSTED_AT + WINDOW);
+        assert_eq!(
+            t.client().try_challenge_and_replace_root(&2, &root3, &300),
+            Err(Ok(SplitStreamError::ChallengeWindowClosed))
+        );
+    }
+
+    #[test]
+    fn longer_window_keeps_claims_closed_past_24h() {
+        let window = 3 * DEFAULT_CHALLENGE_WINDOW_SECS;
+        let t = setup_with_window(Some(window));
+        let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        t.env.ledger().set_timestamp(POSTED_AT);
+        t.client().post_cycle_root(&1, &root, &100);
+        t.env
+            .ledger()
+            .set_timestamp(POSTED_AT + DEFAULT_CHALLENGE_WINDOW_SECS);
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &100, proof_for(&claims, &t.admin)),
+            Err(Ok(SplitStreamError::ClaimsNotYetOpen))
+        );
+        let (root2, _) = build_manifest(&t.env, &[(t.admin.clone(), 200)]);
+        t.client().challenge_and_replace_root(&1, &root2, &200);
+    }
+
+    #[test]
+    fn initialize_rejects_window_out_of_bounds() {
+        for bad in [
+            0,
+            MIN_CHALLENGE_WINDOW_SECS - 1,
+            MAX_CHALLENGE_WINDOW_SECS + 1,
+        ] {
+            let env = Env::default();
+            env.mock_all_auths();
+            let admin = Address::generate(&env);
+            let token = env
+                .register_stellar_asset_contract_v2(admin.clone())
+                .address();
+            let id = env.register(SplitStreamVault, ());
+            let client = SplitStreamVaultClient::new(&env, &id);
+            assert_eq!(
+                client.try_initialize(&admin, &Address::generate(&env), &token, &Some(bad)),
+                Err(Ok(SplitStreamError::InvalidChallengeWindow)),
+                "window {bad} must be rejected"
+            );
+            // Nothing was stored, so a valid initialize still succeeds.
+            client.initialize(
+                &admin,
+                &Address::generate(&env),
+                &token,
+                &Some(MAX_CHALLENGE_WINDOW_SECS),
+            );
+            assert_eq!(
+                client.get_challenge_window_secs(),
+                MAX_CHALLENGE_WINDOW_SECS
+            );
+        }
     }
 }

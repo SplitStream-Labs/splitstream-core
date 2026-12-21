@@ -22,6 +22,16 @@ Everything that decides *what* a contributor is owed happens elsewhere. This
 contract decides only whether a claimed amount is provable against the root
 that was posted, and whether the rules allow the payout to happen yet.
 
+## Choosing a settlement strategy
+
+The vault settles funds three ways: Merkle-proof claims for per-cycle points
+payouts, fixed basis-point waterfalls for recurring splits, and linear vesting
+streams for retention rewards. The
+[side-by-side comparison](protocol-mechanics.md#side-by-side-comparison)
+compares them on trigger, authorization, timing, pull vs push, the liability
+counter each one affects and their failure modes, with a "choose this when"
+paragraph for each strategy and links to its deep-dive section.
+
 ## The problem it solves
 
 Contributor payouts are usually settled off-chain. That produces three failures:
