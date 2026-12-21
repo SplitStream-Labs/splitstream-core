@@ -2148,6 +2148,153 @@ mod solvency {
         assert_eq!(t.client().get_total_credited(), 100);
     }
 }
+mod cycle_independence {
+    use super::*;
+
+    /// Test that cycles are truly independent and do not share state except
+    /// for the global contributor balance and total liability accumulators.
+    /// A missing cycle id in a storage key would make cycles collide; this
+    /// test proves they do not.
+    #[test]
+    fn independent_cycles_cannot_affect_each_others_balances() {
+        let t = setup();
+        fund_vault(&t, 100_000);
+
+        // Set up three distinct cycles with different amounts and manifests.
+        let (root1, claims1) = build_manifest(&t.env, &[(t.admin.clone(), 1_000)]);
+        let (root2, claims2) = build_manifest(&t.env, &[(t.oracle.clone(), 2_000)]);
+        let (root3, claims3) =
+            build_manifest(&t.env, &[(t.admin.clone(), 3_000), (t.oracle.clone(), 1_500)]);
+
+        // Post all three cycles.
+        t.client().post_cycle_root(&1, &root1, &1_000);
+        t.client().post_cycle_root(&2, &root2, &2_000);
+        t.client().post_cycle_root(&3, &root3, &4_500);
+
+        // Verify each cycle has its own root and total.
+        let info1 = t.client().get_cycle_info(&1).unwrap();
+        let info2 = t.client().get_cycle_info(&2).unwrap();
+        let info3 = t.client().get_cycle_info(&3).unwrap();
+
+        assert_eq!(info1.root, root1);
+        assert_eq!(info1.total_amount, 1_000);
+        assert_eq!(info2.root, root2);
+        assert_eq!(info2.total_amount, 2_000);
+        assert_eq!(info3.root, root3);
+        assert_eq!(info3.total_amount, 4_500);
+
+        // Roots must be distinct (not aliasing due to missing cycle id).
+        assert_ne!(info1.root, info2.root);
+        assert_ne!(info2.root, info3.root);
+        assert_ne!(info1.root, info3.root);
+
+        // Open the challenge window and claim from each cycle.
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // Claim in cycle 1: admin gets 1_000.
+        t.client()
+            .credit_claim(&t.admin, &1, &1_000, proof_for(&claims1, &t.admin));
+        assert!(t.client().has_claimed(&1, &t.admin));
+        assert!(!t.client().has_claimed(&1, &t.oracle)); // oracle hasn't claimed in cycle 1
+
+        // Claim in cycle 2: oracle gets 2_000.
+        t.client()
+            .credit_claim(&t.oracle, &2, &2_000, proof_for(&claims2, &t.oracle));
+        assert!(t.client().has_claimed(&2, &t.oracle));
+        assert!(!t.client().has_claimed(&2, &t.admin)); // admin hasn't claimed in cycle 2
+
+        // Claim in cycle 3: both admin and oracle claim.
+        t.client()
+            .credit_claim(&t.admin, &3, &3_000, proof_for(&claims3, &t.admin));
+        t.client()
+            .credit_claim(&t.oracle, &3, &1_500, proof_for(&claims3, &t.oracle));
+        assert!(t.client().has_claimed(&3, &t.admin));
+        assert!(t.client().has_claimed(&3, &t.oracle));
+
+        // Verify has_claimed is per (cycle, contributor) and doesn't leak.
+        // Admin claimed in cycle 1 and 3, but not 2.
+        assert!(t.client().has_claimed(&1, &t.admin));
+        assert!(!t.client().has_claimed(&2, &t.admin));
+        assert!(t.client().has_claimed(&3, &t.admin));
+
+        // Oracle claimed in cycle 2 and 3, but not 1.
+        assert!(!t.client().has_claimed(&1, &t.oracle));
+        assert!(t.client().has_claimed(&2, &t.oracle));
+        assert!(t.client().has_claimed(&3, &t.oracle));
+
+        // Total balance reflects all claims across all cycles.
+        assert_eq!(t.client().get_balance(&t.admin), 1_000 + 3_000); // cycles 1 and 3
+        assert_eq!(t.client().get_balance(&t.oracle), 2_000 + 1_500); // cycles 2 and 3
+
+        // Withdraw from admin: only their balance is affected, cycle 2 stays intact.
+        t.client().withdraw(&t.admin);
+        assert_eq!(t.client().get_balance(&t.admin), 0);
+        assert_eq!(t.client().get_balance(&t.oracle), 2_000 + 1_500);
+        assert_eq!(t.token_balance(&t.admin), 1_000 + 3_000);
+
+        // Can still claim from cycles we haven't touched (and double-claim is blocked).
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.admin, &1, &1_000, proof_for(&claims1, &t.admin)),
+            Err(Ok(SplitStreamError::AlreadyClaimed))
+        );
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.oracle, &2, &2_000, proof_for(&claims2, &t.oracle)),
+            Err(Ok(SplitStreamError::AlreadyClaimed))
+        );
+    }
+
+    /// Test that the per-cycle total cap (`CycleClaimedTotal` with cycle id)
+    /// is enforced independently per cycle. Each cycle has its own cap derived
+    /// from `total_amount`.
+    #[test]
+    fn per_cycle_total_cap_is_enforced_independently() {
+        let t = setup();
+        fund_vault(&t, 100_000);
+
+        // Create manifests where multiple contributors exist but the cycle
+        // total is capped at a lower amount.
+        let (root1, claims1) =
+            build_manifest(&t.env, &[(t.admin.clone(), 500), (t.oracle.clone(), 500)]);
+        let (root2, claims2) =
+            build_manifest(&t.env, &[(t.admin.clone(), 300), (t.oracle.clone(), 300)]);
+
+        // Post cycle 1 with total cap at 800 (not enough for both to get full amounts).
+        t.client().post_cycle_root(&1, &root1, &800);
+        // Post cycle 2 with total cap at 400 (not enough for both to get full amounts).
+        t.client().post_cycle_root(&2, &root2, &400);
+
+        t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+        // In cycle 1, the oracle's valid leaf is 500, which would exceed the
+        // remaining 300 in the cycle's cap.
+        t.client()
+            .credit_claim(&t.admin, &1, &500, proof_for(&claims1, &t.admin));
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.oracle, &1, &500, proof_for(&claims1, &t.oracle)),
+            Err(Ok(SplitStreamError::CycleTotalExceeded))
+        );
+
+        // Now cycle 1's total is at the cap of 800, but cycle 2 is independent.
+        // In cycle 2, the admin can claim 300 despite cycle 1 being at its cap.
+        t.client()
+            .credit_claim(&t.admin, &2, &300, proof_for(&claims2, &t.admin));
+        assert_eq!(
+            t.client()
+                .try_credit_claim(&t.oracle, &2, &300, proof_for(&claims2, &t.oracle)),
+            Err(Ok(SplitStreamError::CycleTotalExceeded))
+        );
+
+        // Verify the independent totals were tracked.
+        // Cycle 1: 500 (oracle's 500 claim was rejected by the cap)
+        // Cycle 2: 300 (under cap of 400)
+        assert_eq!(t.client().get_balance(&t.admin), 500 + 300); // both cycles
+        assert_eq!(t.client().get_balance(&t.oracle), 0);
+    }
+}
+
 mod liabilities {
     use super::*;
     use crate::storage;
