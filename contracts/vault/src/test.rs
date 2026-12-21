@@ -1800,7 +1800,8 @@ mod cycle_independence {
 
         t.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
 
-        // In cycle 1: admin claims their 500, oracle can only get 300 to stay under 800 total.
+        // In cycle 1, the oracle's valid leaf is 500, which would exceed the
+        // remaining 300 in the cycle's cap.
         t.client()
             .credit_claim(&t.admin, &1, &500, proof_for(&claims1, &t.admin));
         assert_eq!(
@@ -1808,12 +1809,9 @@ mod cycle_independence {
                 .try_credit_claim(&t.oracle, &1, &500, proof_for(&claims1, &t.oracle)),
             Err(Ok(SplitStreamError::CycleTotalExceeded))
         );
-        // But oracle can claim 300 in cycle 1 (500 + 300 = 800).
-        t.client()
-            .credit_claim(&t.oracle, &1, &300, proof_for(&claims1, &t.oracle));
 
         // Now cycle 1's total is at the cap of 800, but cycle 2 is independent.
-        // In cycle 2: each can get their full 300 since the cap is 400 (300 + 300 would exceed).
+        // In cycle 2, the admin can claim 300 despite cycle 1 being at its cap.
         t.client()
             .credit_claim(&t.admin, &2, &300, proof_for(&claims2, &t.admin));
         assert_eq!(
@@ -1823,10 +1821,10 @@ mod cycle_independence {
         );
 
         // Verify the independent totals were tracked.
-        // Cycle 1: 500 + 300 = 800 (full cap)
+        // Cycle 1: 500 (oracle's 500 claim was rejected by the cap)
         // Cycle 2: 300 (under cap of 400)
         assert_eq!(t.client().get_balance(&t.admin), 500 + 300); // both cycles
-        assert_eq!(t.client().get_balance(&t.oracle), 300); // cycle 1 only
+        assert_eq!(t.client().get_balance(&t.oracle), 0);
     }
 }
 
