@@ -245,6 +245,7 @@ stellar contract invoke \
     --admin <ADMIN_ADDRESS> \
     --oracle <ORACLE_ADDRESS> \
     --token CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+    # optional: --challenge_window_secs 43200   (default 86400; 3600–2592000)
 ```
 
 Flag names in `stellar contract deploy`/`invoke` have moved between CLI majors —
@@ -257,7 +258,8 @@ key, gates root posting and automated distributions). The token cannot be
 changed after `initialize`, but the admin and oracle keys can: rotate the
 oracle with `set_oracle`, and hand over the admin with the two-step
 `transfer_admin` / `accept_admin` pair. `initialize` is one-shot:
-a second call fails with `AlreadyInitialized`.
+a second call fails with `AlreadyInitialized`. The challenge window is also
+fixed at `initialize`: leave `--challenge_window_secs` out for the 24h default.
 
 Each deployment holds one SEP-41 token, chosen at `initialize`; a second vault
 can point at a different token.
