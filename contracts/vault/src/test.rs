@@ -1437,8 +1437,8 @@ mod fixed_vesting_sweep {
         assert_eq!(total_credited, 1_000_000);
 
         // Check against Mainnet transaction budget (100M CPU, 40MB memory)
-        let mainnet_cpu_budget = 100_000_000_i64;
-        let mainnet_mem_budget = 40_000_000_i64;
+        let mainnet_cpu_budget: u64 = 100_000_000;
+        let mainnet_mem_budget: u64 = 40_000_000;
 
         std::println!("Mainnet budget check for 100 recipients:");
         std::println!("  CPU: {cpu_100} / {mainnet_cpu_budget} ({:.1}%)", 
