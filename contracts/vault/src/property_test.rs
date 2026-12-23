@@ -14,7 +14,7 @@ use soroban_sdk::{
     token, Address, BytesN, Env, Vec,
 };
 
-use crate::merkle::{leaf_hash, verify_proof};
+use crate::merkle::{hash_pair, leaf_hash, verify_proof, MAX_PROOF_LEN};
 use crate::test::build_manifest;
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
@@ -145,6 +145,55 @@ fn merkle_proofs_do_not_transfer_between_contributors() {
             "case {case}: another contributor's proof accepted"
         );
     }
+}
+
+/// Arbitrary proof bytes must never panic, and verification may succeed only
+/// when the supplied root is exactly the result of folding the proof.
+#[test]
+fn merkle_verification_is_panic_free_for_seeded_arbitrary_proofs() {
+    const SEED: u64 = 0x74_F022_5EED_0001;
+    let env = Env::default();
+    let mut rng = Rng::new(SEED);
+
+    for case in 0..1_024u64 {
+        let leaf = rng.bytes32(&env);
+        let random_root = rng.bytes32(&env);
+        let proof_len = rng.range(0, 64) as u32;
+        let mut proof = Vec::new(&env);
+        for index in 0..proof_len {
+            let sibling = match case % 4 {
+                0 => BytesN::from_array(&env, &[0; 32]),
+                1 if index > 0 => proof.get(index - 1),
+                _ => rng.bytes32(&env),
+            };
+            proof.push_back(sibling);
+        }
+
+        if proof_len > MAX_PROOF_LEN {
+            assert!(
+                !verify_proof(&env, &leaf, &proof, &random_root),
+                "seed {SEED:#018x}, case {case}: proof length {proof_len} exceeded cap"
+            );
+            continue;
+        }
+
+        let expected_root = proof
+            .iter()
+            .fold(leaf.clone(), |hash, sibling| hash_pair(&env, &hash, &sibling));
+        assert!(
+            verify_proof(&env, &leaf, &proof, &expected_root),
+            "seed {SEED:#018x}, case {case}: generated valid proof rejected"
+        );
+        assert_eq!(
+            verify_proof(&env, &leaf, &proof, &random_root),
+            expected_root == random_root,
+            "seed {SEED:#018x}, case {case}: arbitrary root result mismatch"
+        );
+    }
+
+    let leaf = BytesN::from_array(&env, &[0xA5; 32]);
+    let empty_proof = Vec::new(&env);
+    assert!(verify_proof(&env, &leaf, &empty_proof, &leaf));
 }
 
 /// Vesting must release monotonically, never exceed the schedule total, and
