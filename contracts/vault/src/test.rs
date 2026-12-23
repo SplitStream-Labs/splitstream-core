@@ -1397,7 +1397,7 @@ mod fixed_vesting_sweep {
         t.client().configure_fixed_shares(&shares_50);
 
         t.env.cost_estimate().budget().reset_tracker();
-        t.client().distribute_fixed(&1_000_000);
+        t.client().distribute_fixed(&t.oracle, &1_000_000);
         let cpu_50 = t.env.cost_estimate().budget().cpu_instruction_cost();
         let mem_50 = t.env.cost_estimate().budget().memory_bytes_cost();
 
@@ -1421,7 +1421,7 @@ mod fixed_vesting_sweep {
         t.client().configure_fixed_shares(&shares_100);
 
         t.env.cost_estimate().budget().reset_tracker();
-        t.client().distribute_fixed(&1_000_000);
+        t.client().distribute_fixed(&t.oracle, &1_000_000);
         let cpu_100 = t.env.cost_estimate().budget().cpu_instruction_cost();
         let mem_100 = t.env.cost_estimate().budget().memory_bytes_cost();
 
@@ -1522,7 +1522,7 @@ mod sweep_status {
         fund_vault(&t, 10_000);
         let shares = vec![&t.env, (t.admin.clone(), 10_000_u32)];
         t.client().configure_fixed_shares(&shares);
-        t.client().distribute_fixed(&1_000);
+        t.client().distribute_fixed(&t.oracle, &1_000);
 
         assert_eq!(t.client().get_total_credited(), 1_000);
         assert_eq!(t.client().get_vesting_reserved(), 0);
