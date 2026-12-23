@@ -107,6 +107,7 @@ nav:
           - Admin-only root replacement (ADR 0002): core/adr/0002-admin-only-root-replacement.md
           - Oracle/admin distribution split (ADR 0003): core/adr/0003-oracle-admin-distribution-split.md
           - Persistent sweep request (ADR 0004): core/adr/0004-persistent-sweep-request.md
+          - Single distribute_fixed with explicit caller (ADR 0005): core/adr/0005-single-distribute-fixed-caller-argument.md
   - splitstream-actions:
       - Introduction: actions/introduction.md
       - How it works: actions/how-it-works.md

@@ -131,8 +131,8 @@ boundaries:
    second `accept_admin` fails with `NoPendingAdmin` (20).
 13. **Oracle rotation is admin-gated and revokes the old oracle immediately** —
    `set_oracle` requires admin auth; afterward the old oracle's
-   `post_cycle_root` and `distribute_fixed` authorization fails while the new
-   oracle's succeeds, and existing cycle, balance, fixed-share and sweep state
+   `post_cycle_root` and `distribute_fixed` calls fail while the new
+   oracle's succeed, and existing cycle, balance, fixed-share and sweep state
    is unchanged.
 
 ### Invariants mapped to code and tests
@@ -153,8 +153,9 @@ boundaries:
 
 ## Known considerations
 
-- `distribute_fixed` is oracle-gated only (the SDK has no caller-introspection
-  API); see the README design-decisions section. The oracle is an operational
+- `distribute_fixed` accepts the admin or the oracle: the caller passes its own
+  address, any other address is rejected with `Unauthorized` (3), and the named
+  address must authorize the call (ADR 0005). The oracle is an operational
   trust anchor — its key should be held by the CI system with appropriate
   controls. Custody, rotation and leak response are in the
   [oracle key operations runbook](docs/for-maintainers.md#oracle-key-operations-runbook).

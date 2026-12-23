@@ -150,8 +150,7 @@ line, so an admin sweep can never strand a claim the vault already owes. See
 | `credit_claim(contributor, cycle_id, amount, proof)` | contributor | Verifies the Merkle proof and credits the claimable balance; returns the credited `i128`. |
 | `withdraw(contributor)` | contributor | Pays out the claimable balance (checks-effects-interactions). |
 | `configure_fixed_shares(shares)` | admin | Sets the bps split list (must sum to 10_000, at most `MAX_FIXED_SHARES = 32` recipients; over the cap returns `TooManyFixedShares`). |
-| `distribute_fixed(amount)` | oracle | Credits each recipient `amount * bps / 10_000`. |
-| `admin_distribute_fixed(amount)` | admin | Manual distribution; same body/events as `distribute_fixed`. |
+| `distribute_fixed(caller, amount)` | admin or oracle (`caller`) | Credits each recipient `amount * bps / 10_000`. `caller` must be the admin or the oracle and must authorize; any other address gets `Unauthorized`. |
 | `create_vesting(contributor, total, duration_ledgers)` | admin | Creates/re-creates a linear vesting schedule (preserves `claimed`). |
 | `claim_vested(contributor)` | contributor | Claims newly vested tokens, transferring them directly. |
 | `request_sweep(to, amount)` | admin | Registers a sweep request, starting the configured timelock (default 72h; captured into the request). |
@@ -211,7 +210,7 @@ contracts/vault/src/
 ├── errors.rs      # #[contracterror] SplitStreamError
 ├── merkle.rs      # leaf hashing + sorted-pair proof verification
 ├── claims.rs      # credit_claim, withdraw
-├── fixed_split.rs # configure_fixed_shares, distribute_fixed, admin_distribute_fixed
+├── fixed_split.rs # configure_fixed_shares, distribute_fixed
 ├── vesting.rs     # create_vesting, claim_vested
 ├── sweep.rs       # request/execute/cancel sweep, set_sweep_timelock
 └── test.rs        # one test module per feature
@@ -266,13 +265,14 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
 - **`SweepRequest` is persistent, not temporary.** Temporary entries have a
   Mainnet max TTL of 17,280 ledgers (~1 day), shorter than the 72-hour sweep
   timelock — a request there would expire before it could execute.
-- **`distribute_fixed` is split into two auth-gated functions.** The SDK's
-  22.x auth rework removed `current_contract_invoker` (the caller-introspection
-  API), and a failed `require_auth` aborts the invocation, so an
-  "admin OR oracle" check cannot be expressed in one function. `distribute_fixed`
-  is oracle-gated (the automated trigger); `admin_distribute_fixed` is the
-  admin-gated manual twin. Both delegate to one shared internal body, so they
-  can never drift.
+- **`distribute_fixed` takes the caller as an argument.** The SDK has no
+  caller-introspection API, and a failed `require_auth` aborts the invocation,
+  so the contract cannot try the oracle and fall back to the admin. Instead the
+  caller names itself: `distribute_fixed(caller, amount)` rejects any address
+  that is neither the admin nor the oracle with `Unauthorized`, then requires
+  `caller`'s own authorization. One function serves the automated (oracle) and
+  manual (admin) triggers (ADR 0005, which supersedes ADR 0003's two-function
+  split).
 - **`claim_vested` with no schedule returns `NoVestingSchedule`** (error 17) —
   a dedicated variant so downstream SDKs can distinguish "no schedule" from
   "no balance".

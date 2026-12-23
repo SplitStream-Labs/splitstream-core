@@ -19,5 +19,6 @@ settlement logic itself. Read in this order:
 14. Architecture decision records:
     - [Pull payments (ADR 0001)](adr/0001-pull-payments.md) — payouts credit a balance that the contributor withdraws.
     - [Admin-only root replacement (ADR 0002)](adr/0002-admin-only-root-replacement.md) — only the admin replaces a posted root, once, within 24h.
-    - [Oracle/admin distribution split (ADR 0003)](adr/0003-oracle-admin-distribution-split.md) — two entry points share one internal body.
+    - [Oracle/admin distribution split (ADR 0003)](adr/0003-oracle-admin-distribution-split.md) — two entry points share one internal body (superseded by ADR 0005).
     - [Persistent sweep request (ADR 0004)](adr/0004-persistent-sweep-request.md) — the pending sweep lives in persistent storage.
+    - [Single distribute_fixed with explicit caller (ADR 0005)](adr/0005-single-distribute-fixed-caller-argument.md) — one entry point accepts the admin or the oracle as `caller`; supersedes ADR 0003.

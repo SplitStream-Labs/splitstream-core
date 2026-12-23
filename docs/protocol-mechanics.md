@@ -279,7 +279,7 @@ anyone: if the vault held `100` and had no other liabilities,
 
 **Optional dust sink.** `set_dust_sink(Some(sink))` (admin auth; clears with
 `None`; rejects the vault's own address with `InvalidAmount`) makes the next
-`distribute_fixed` or `admin_distribute_fixed` credit the integer-division
+`distribute_fixed` (admin or oracle caller) credit the integer-division
 remainder to the sink's pull-payment `Balance` instead of leaving it free in
 the vault. The remainder is credited through the same `add_balance` path as
 recipients and emits `fixed_distributed(sink, remainder)`, so **because the dust
@@ -553,7 +553,7 @@ affected and what can go wrong. Each strategy links to its deep-dive section.
 | Strategy | Trigger | Auth | Timing | Pull vs push | Liability counter | Failure modes |
 |---|---|---|---|---|---|---|
 | [Merkle-proof claims](#worked-example-a-merkle-claim) | `post_cycle_root` starts a cycle; each contributor calls `credit_claim`, then `withdraw` | Oracle posts the root; admin may replace it once inside the [challenge window](#the-challenge-window); contributor auth for `credit_claim` and `withdraw` | 24h `CHALLENGE_WINDOW_SECS` (86 400s) from `posted_at` before any claim; no deadline afterwards | **Pull** — `credit_claim` only credits the `Balance` ledger; `withdraw` moves tokens | `CreditedTotal` (up on credit, down on withdraw), plus the per-cycle `CycleClaimedTotal(cycle_id)` cap | Bad root: admin replaces once inside the 24h window, else it is final and a new cycle is required (`ChallengeWindowClosed`, `ClaimsAlreadyStarted`, `RootAlreadyReplaced`); wrong or overlong proof `InvalidProof`; early claim `ClaimsNotYetOpen`; double claim `AlreadyClaimed`; over-total claims `CycleTotalExceeded`; unclaimed balance stays reserved until withdrawn |
-| [Fixed basis-point waterfalls](#worked-example-fixed-splits-and-dust) | `distribute_fixed` (oracle) or `admin_distribute_fixed` (admin), after `configure_fixed_shares` | Admin configures shares and the optional dust sink; oracle or admin triggers distributions; contributor auth for `withdraw` | Immediate — no challenge window or timelock; recipients withdraw whenever | **Pull** for recipients — distributions credit `Balance`; `withdraw` moves tokens. Rounded-down remainder is credited to the dust sink's `Balance` when one is configured | `CreditedTotal` (each credited share, plus the dust when a sink is configured; unset sink leaves dust as free vault funds) | Shares not summing to 10 000 bps `InvalidShareTotal`; non-positive amount `InvalidAmount`; empty share list is a no-op; per-recipient truncation leaves dust (free in the vault or credited to the sink, never redistributed to recipients); vault address rejected as sink `InvalidAmount` |
+| [Fixed basis-point waterfalls](#worked-example-fixed-splits-and-dust) | `distribute_fixed(caller, amount)` with the admin or the oracle as `caller`, after `configure_fixed_shares` | Admin configures shares and the optional dust sink; oracle or admin triggers distributions; contributor auth for `withdraw` | Immediate — no challenge window or timelock; recipients withdraw whenever | **Pull** for recipients — distributions credit `Balance`; `withdraw` moves tokens. Rounded-down remainder is credited to the dust sink's `Balance` when one is configured | `CreditedTotal` (each credited share, plus the dust when a sink is configured; unset sink leaves dust as free vault funds) | Shares not summing to 10 000 bps `InvalidShareTotal`; non-positive amount `InvalidAmount`; empty share list is a no-op; per-recipient truncation leaves dust (free in the vault or credited to the sink, never redistributed to recipients); vault address rejected as sink `InvalidAmount` |
 | [Linear vesting streams](#vesting-math) | `claim_vested` by the contributor; schedule created or re-created by admin via `create_vesting` | Admin creates/re-creates the schedule; contributor auth for `claim_vested` | Linear in ledger sequence numbers from `start_ledger` over `duration_ledgers`; no challenge window or timelock, claim any time | **Push** on claim — `claim_vested` transfers newly vested tokens directly to the contributor; no `Balance`/`withdraw` step | `VestingReserved` (`sum(total - claimed)`), adjusted on create/re-create and claim and reserved against sweeps | No schedule `NoVestingSchedule`; zero total/duration or total below already-claimed `InvalidAmount`; re-creation resets `start_ledger` (vesting restarts, `claimed` is preserved); relies on the vault holding tokens — sweeps cannot touch `VestingReserved`, but an underfunded vault cannot pay |
 
 The liability counters are the security boundary from
@@ -600,10 +600,11 @@ The root is locked by the first successful claim.
 **Fixed basis-point waterfalls** — recurring team/community/reserve splits. The
 admin calls `configure_fixed_shares` (admin auth) with a share list whose basis
 points sum to exactly 10 000, or it is rejected with `InvalidShareTotal`.
-Distributions are triggered by the oracle via `distribute_fixed` (oracle auth)
-or manually by the admin via `admin_distribute_fixed` (admin auth). Both credit
-each recipient `amount * bps / 10_000` to their pull-payment balance and emit
-one event per recipient; they share one internal body and cannot drift. An
+Distributions are triggered with `distribute_fixed(caller, amount)`, where
+`caller` is the oracle (the automated trigger) or the admin (a manual
+distribution) and must authorize the call; any other address is rejected with
+`Unauthorized`. Either way it credits each recipient `amount * bps / 10_000` to
+their pull-payment balance and emits one event per recipient. An
 empty share list makes a distribution a no-op.
 
 **Linear vesting streams** — maintainer retention rewards. The admin calls
