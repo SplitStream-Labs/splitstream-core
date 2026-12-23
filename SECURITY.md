@@ -166,7 +166,12 @@ boundaries:
 - Basis-point splits truncate toward zero per recipient, so a distribution can
   leave dust in the vault; it is swept or re-distributed in later cycles.
 - The challenge window and sweep timelock are measured in ledger **timestamps**
-  (seconds), not ledger sequence numbers, per the spec.
+  (seconds), not ledger sequence numbers, per the spec. **Timestamps are not
+  assumed to be monotonic**: ledger consensus can move timestamps backwards
+  between test invocations or between a post and a claim. The window logic
+  uses saturating subtraction to handle this safely: a backwards jump results
+  in zero elapsed time, keeping windows closed rather than unexpectedly
+  reopening them.
 
 ## Incident response
 
