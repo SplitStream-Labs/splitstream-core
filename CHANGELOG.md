@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: one `distribute_fixed` for the admin and the oracle (#1).**
+  `distribute_fixed(caller, amount)` accepts the admin or the oracle as
+  `caller`; any other address gets `Unauthorized` (3), and `caller` must
+  authorize the call. Oracle relays now pass their own address first; admin
+  scripts call `distribute_fixed(admin, amount)`. Credits and
+  `fixed_distributed` events are unchanged. ADR 0005 supersedes ADR 0003.
 - **Breaking for callers of `initialize`:** the new `challenge_window_secs`
   argument must be passed (`None` for the default). With stellar-cli, omit
   `--challenge_window_secs`.
@@ -96,8 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configurable fixed-split dust sink: the admin-gated `set_dust_sink`
   (`Some(address)` / `None`) emits `dust_sink_configured`, rejects the vault's
   own address with `InvalidAmount`, and stores the sink in persistent
-  `DustSink`. When set, `distribute_fixed` / `admin_distribute_fixed` credit the
-  integer-division remainder to the sink's pull-payment balance (so
+  `DustSink`. When set, `distribute_fixed` credits the integer-division
+  remainder to the sink's pull-payment balance (so
   `get_total_credited` rises by the credited dust and the sink withdraws it with
   `withdraw`); when unset, dust stays free in the vault unchanged.
 - `get_metadata()` read-only view returning a compile-time `ContractMetadata`:
@@ -227,6 +233,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declared by `soroban-sdk` 27.0.6, in `Cargo.toml` and the docs.
 - Repository URLs updated from the personal account to the `SplitStream-Labs`
   organisation.
+
+### Removed
+
+- `admin_distribute_fixed`: use `distribute_fixed(admin, amount)` (#1).
 
 ## [0.1.0] - 2026-09-08
 

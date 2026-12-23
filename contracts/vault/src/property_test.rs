@@ -330,8 +330,8 @@ fn random_amount(rng: &mut Rng) -> i128 {
 }
 
 /// Basis-point truncation dust (#2). For random splits summing to 10_000 and
-/// random amounts, through both `distribute_fixed` and
-/// `admin_distribute_fixed`:
+/// random amounts, through `distribute_fixed` called by both the oracle and
+/// the admin:
 ///
 /// * each recipient is credited exactly `amount * bps / 10_000` (integer
 ///   math), so never more than that;
@@ -368,11 +368,12 @@ fn fixed_split_truncation_dust_is_accounted_exactly() {
             let credited_before = client.get_total_credited();
             let available_before = client.get_available_funds();
 
-            if (case + round) % 2 == 0 {
-                client.distribute_fixed(&amount);
+            let caller = if (case + round) % 2 == 0 {
+                &oracle
             } else {
-                client.admin_distribute_fixed(&amount);
-            }
+                &admin
+            };
+            client.distribute_fixed(caller, &amount);
 
             let mut sum = 0i128;
             for (i, (recipient, bps)) in shares.iter().enumerate() {
@@ -417,7 +418,8 @@ fn tiny_amounts_truncate_small_shares_to_zero() {
     let token = env.register_stellar_asset_contract_v2(admin.clone());
     let vault_id = env.register(SplitStreamVault, ());
     let client = SplitStreamVaultClient::new(&env, &vault_id);
-    client.initialize(&admin, &Address::generate(&env), &token.address(), &None);
+    let oracle = Address::generate(&env);
+    client.initialize(&admin, &oracle, &token.address(), &None);
 
     let small = Address::generate(&env);
     let large = Address::generate(&env);
@@ -429,7 +431,7 @@ fn tiny_amounts_truncate_small_shares_to_zero() {
     for amount in [1i128, 2, 9_999, 10_000] {
         let before_small = client.get_balance(&small);
         let before_large = client.get_balance(&large);
-        client.distribute_fixed(&amount);
+        client.distribute_fixed(&oracle, &amount);
         let got_small = client.get_balance(&small) - before_small;
         let got_large = client.get_balance(&large) - before_large;
         assert_eq!(got_small, amount / 10_000, "amount {amount}");

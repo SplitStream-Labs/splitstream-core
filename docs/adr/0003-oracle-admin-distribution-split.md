@@ -1,5 +1,7 @@
 # ADR: Oracle/admin distribution split
 
+**Status:** Superseded by [ADR 0005](0005-single-distribute-fixed-caller-argument.md).
+
 ## Context
 
 SDK auth removed caller introspection; an "admin OR oracle" check cannot be expressed in one function. Two entry points keep both automation and manual recovery.

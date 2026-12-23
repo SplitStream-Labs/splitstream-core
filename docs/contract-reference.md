@@ -19,8 +19,7 @@ through `Events::publish` with a topic tuple and a data payload; the payload is
 | `credit_claim` | contributor | `contributor: Address, cycle_id: u64, amount: i128, proof: Vec<BytesN<32>>` → `i128` | Verifies the Merkle proof against the current root and credits the pull-payment balance. Returns the credited amount (the `amount` argument) on success; error paths are unchanged. Rejects claims before the window closes, double claims, bad proofs, proofs longer than `MAX_PROOF_LEN` (32 siblings, covering up to `2^32` leaves — rejected with `InvalidProof` before any hashing), and cumulative claims above the cycle's `total_amount` (`CycleTotalExceeded`). Sets `claims_started`, locking the root. Bumps instance TTL. | `claim_credited(contributor, cycle_id, amount)` |
 | `withdraw` | contributor | `contributor: Address` | Pays out the full claimable balance. Zeroes the stored balance and drops the `CreditedTotal` liability before the token transfer (checks-effects-interactions). Rejects an empty balance with `InsufficientBalance`. Bumps instance TTL. | `withdrawn(contributor, balance)` |
 | `configure_fixed_shares` | admin | `shares: Vec<(Address, u32)>` | Validates and stores the basis-point share list. Rejects a sum other than 10 000 with `InvalidShareTotal` and duplicate recipients (adjacent or not) with `DuplicateRecipient` (25), and emits nothing on rejection. The stored share format is unchanged. Bumps instance TTL. | `fixed_shares_configured(count, total_bps)`; both values are computed from the validated list |
-| `distribute_fixed` | oracle | `amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
-| `admin_distribute_fixed` | admin | `amount: i128` | Same body, event and errors as `distribute_fixed`; only the authorization differs. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
+| `distribute_fixed` | admin or oracle (`caller`) | `caller: Address, amount: i128` | Credits each recipient `amount * bps / 10_000`. Rejects a `caller` that is neither the admin nor the oracle with `Unauthorized`, then requires `caller`'s auth. Rejects `amount <= 0` with `InvalidAmount`. Empty share list is a no-op. Bumps instance TTL. | `fixed_distributed(address, share)` once per recipient |
 | `create_vesting` | admin | `contributor: Address, total: i128, duration_ledgers: u32` | Creates or re-creates a linear schedule, preserving any already-claimed amount. Rejects `total <= 0`, `duration_ledgers == 0`, or a `total` below the already-claimed amount with `InvalidAmount`. Adjusts `VestingReserved` by the change in outstanding liability. Bumps instance TTL. | `vesting_created(contributor, total, duration_ledgers, previous_claimed)`; `previous_claimed` is `0` on first creation and the preserved `claimed` amount on re-creation |
 | `claim_vested` | contributor | `contributor: Address` → `i128` | Transfers the newly vested amount directly, decreasing `VestingReserved` by the same amount. The formula is `vested = total * min(sequence - start_ledger, duration_ledgers) / duration_ledgers` with truncation toward zero; it pays directly, not into the pull-payment balance. Returns the amount claimed; `0` means nothing new has vested and is not an error. Bumps instance TTL. | `vested_claimed(contributor, claimable)`; none when the amount is 0 |
 | `request_sweep` | admin | `to: Address, amount: i128` | Registers or overwrites a sweep request, starting the configured sweep timelock (default 72h; see `set_sweep_timelock`). The timelock in force is captured into the request, so later changes cannot shorten it. Rejects `amount <= 0` with `InvalidAmount`. Bumps instance TTL. | `sweep_requested(to, amount)` |
@@ -70,8 +69,7 @@ state-changing entry points, each calling `require_auth()` on one address, and
 | `credit_claim` | contributor (the `contributor` argument) | Only the claimant can credit its own pull-payment balance. |
 | `withdraw` | contributor (the `contributor` argument) | Only the owner of a balance can pull it out, zeroing the balance before the transfer. |
 | `configure_fixed_shares` | admin | Governance sets the basis-point waterfall that must sum to 10 000. |
-| `distribute_fixed` | oracle | Automated cycle trigger for fixed-share credits. See the note below on its admin twin. |
-| `admin_distribute_fixed` | admin | Manual twin of `distribute_fixed`: same internal body, credits, events and errors, admin auth instead of oracle auth. |
+| `distribute_fixed` | admin or oracle (`caller`) | Fixed-share credits: the oracle's automated cycle trigger or an admin's manual distribution. See the note below. |
 | `create_vesting` | admin | Governance creates or re-creates retention schedules. |
 | `claim_vested` | contributor (the `contributor` argument) | Only the beneficiary can trigger the direct vesting transfer. |
 | `request_sweep` | admin | Starts the 72-hour timelock for a treasury sweep. |
@@ -105,12 +103,13 @@ Roles:
 
 Notes:
 
-- **`distribute_fixed` is oracle-gated; `admin_distribute_fixed` is the admin
-  twin**, not a second oracle path. The split exists because the SDK removed
+- **`distribute_fixed` takes the caller as an argument.** The SDK has no
   caller introspection and a failed `require_auth` aborts the invocation, so
-  an "admin OR oracle" check cannot be expressed in one function. Both
-  delegate to `fixed_split::internal_distribute_fixed`, so credits and
-  `fixed_distributed` events are identical (ADR 0003).
+  the contract cannot try one role and fall back to the other. The caller
+  names itself; an address that is neither the admin nor the oracle gets
+  `Unauthorized` before any auth is requested, and naming a role without that
+  key's signature fails auth. Credits and `fixed_distributed` events are the
+  same whichever role calls (ADR 0005, superseding ADR 0003).
 - **Read-only views never require auth.** Calling one needs no signature,
   changes no state, and is safe to simulate from any address.
 - Neither admin nor oracle can be changed after `initialize`: there is no
@@ -137,7 +136,7 @@ payload is `()`. The table matches the event snapshot tests in `test.rs`.
 | `claim_credited` | `contributor, cycle_id, amount` | none | `credit_claim` |
 | `withdrawn` | `contributor, balance` | none | `withdraw` |
 | `fixed_shares_configured` | `count, total_bps` | none | `configure_fixed_shares` (nothing emitted when rejected) |
-| `fixed_distributed` | `address, share` | none | `distribute_fixed`, `admin_distribute_fixed` |
+| `fixed_distributed` | `address, share` | none | `distribute_fixed` |
 | `vesting_created` | `contributor, total, duration_ledgers, previous_claimed` | none | `create_vesting` |
 | `vested_claimed` | `contributor, claimable` | none | `claim_vested` (only when amount > 0) |
 | `sweep_requested` | `to, amount` | none | `request_sweep` |
@@ -176,7 +175,7 @@ Notes:
 - Instance TTL is bumped by every state-changing function: `initialize`,
   `deposit`, `post_cycle_root`, `challenge_and_replace_root`, `credit_claim`,
   `withdraw`, `configure_fixed_shares`, `set_dust_sink`, `distribute_fixed`,
-  `admin_distribute_fixed`, `create_vesting`, `claim_vested`, `request_sweep`,
+  `create_vesting`, `claim_vested`, `request_sweep`,
   `execute_sweep`, `cancel_sweep`, `set_sweep_timelock`, `set_deposits_paused`.
   A lapsed instance makes every entry point unreachable, including reads, so no
   hot path may skip the bump.
