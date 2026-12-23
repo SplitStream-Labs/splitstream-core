@@ -14,9 +14,9 @@ use soroban_sdk::{
     token, Address, BytesN, Env, Vec,
 };
 
-use crate::merkle::{leaf_hash, verify_proof};
+use crate::merkle::{hash_pair, leaf_hash, verify_proof, MAX_PROOF_LEN};
 use crate::test::build_manifest;
-use crate::{SplitStreamVault, SplitStreamVaultClient};
+use crate::{SplitStreamError, SplitStreamVault, SplitStreamVaultClient};
 
 /// Small deterministic PRNG (xorshift64). Not cryptographic — it only needs to
 /// spread test inputs around reproducibly.
@@ -144,6 +144,111 @@ fn merkle_proofs_do_not_transfer_between_contributors() {
             !verify_proof(&env, &leaf_a, proof_b, &root),
             "case {case}: another contributor's proof accepted"
         );
+    }
+}
+
+/// Arbitrary proof bytes must never panic, and verification may succeed only
+/// when the supplied root is exactly the result of folding the proof.
+#[test]
+fn merkle_verification_is_panic_free_for_seeded_arbitrary_proofs() {
+    const SEED: u64 = 0x74_F022_5EED_0001;
+    let env = Env::default();
+    let mut rng = Rng::new(SEED);
+
+    for case in 0..1_024u64 {
+        let leaf = rng.bytes32(&env);
+        let random_root = rng.bytes32(&env);
+        let proof_len = rng.range(0, 64) as u32;
+        let mut proof = Vec::new(&env);
+        for index in 0..proof_len {
+            let sibling = match case % 4 {
+                0 => BytesN::from_array(&env, &[0; 32]),
+                1 if index > 0 => proof.get(index - 1),
+                _ => rng.bytes32(&env),
+            };
+            proof.push_back(sibling);
+        }
+
+        if proof_len > MAX_PROOF_LEN {
+            assert!(
+                !verify_proof(&env, &leaf, &proof, &random_root),
+                "seed {SEED:#018x}, case {case}: proof length {proof_len} exceeded cap"
+            );
+            continue;
+        }
+
+        let expected_root = proof
+            .iter()
+            .fold(leaf.clone(), |hash, sibling| hash_pair(&env, &hash, &sibling));
+        assert!(
+            verify_proof(&env, &leaf, &proof, &expected_root),
+            "seed {SEED:#018x}, case {case}: generated valid proof rejected"
+        );
+        assert_eq!(
+            verify_proof(&env, &leaf, &proof, &random_root),
+            expected_root == random_root,
+            "seed {SEED:#018x}, case {case}: arbitrary root result mismatch"
+        );
+    }
+
+    let leaf = BytesN::from_array(&env, &[0xA5; 32]);
+    let empty_proof = Vec::new(&env);
+    assert!(verify_proof(&env, &leaf, &empty_proof, &leaf));
+}
+
+/// Randomized timestamp advances must never permit root replacement at or
+/// beyond the original post's challenge-window deadline.
+#[test]
+fn challenge_window_replacement_stays_closed_after_deadline() {
+    const SEED: u64 = 0x75_F022_5EED_0001;
+    const WINDOW: u64 = 86_400;
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let token = env.register_stellar_asset_contract_v2(admin.clone());
+    let contract_id = env.register(SplitStreamVault, ());
+    let client = SplitStreamVaultClient::new(&env, &contract_id);
+    client.initialize(&admin, &oracle, &token.address(), &None);
+
+    let mut rng = Rng::new(SEED);
+    for case in 0..100u64 {
+        let posted_at = 2_000_000 + case * (2 * WINDOW + 1);
+        let root = rng.bytes32(&env);
+        let replacement = rng.bytes32(&env);
+        env.ledger().set_timestamp(posted_at);
+        client.post_cycle_root(&case, &root, &100);
+
+        let advance = rng.range(0, 2 * WINDOW);
+        env.ledger().set_timestamp(posted_at + advance);
+        let result = client.try_challenge_and_replace_root(&case, &replacement, &200);
+        let info = client.get_cycle_info(&case).unwrap();
+        assert_eq!(
+            info.posted_at, posted_at,
+            "seed {SEED:#018x}, case {case}: original post time changed"
+        );
+
+        if advance >= WINDOW {
+            assert_eq!(
+                result,
+                Err(Ok(SplitStreamError::ChallengeWindowClosed)),
+                "seed {SEED:#018x}, case {case}: replacement succeeded {advance}s after post"
+            );
+            assert!(
+                !info.replaced,
+                "seed {SEED:#018x}, case {case}: expired cycle was marked replaced"
+            );
+        } else {
+            assert_eq!(
+                result,
+                Ok(()),
+                "seed {SEED:#018x}, case {case}: in-window replacement failed"
+            );
+            assert!(
+                info.replaced,
+                "seed {SEED:#018x}, case {case}: successful replacement was not stored"
+            );
+        }
     }
 }
 
