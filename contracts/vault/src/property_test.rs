@@ -16,7 +16,7 @@ use soroban_sdk::{
 
 use crate::merkle::{hash_pair, leaf_hash, verify_proof, MAX_PROOF_LEN};
 use crate::test::build_manifest;
-use crate::{SplitStreamVault, SplitStreamVaultClient};
+use crate::{SplitStreamError, SplitStreamVault, SplitStreamVaultClient};
 
 /// Small deterministic PRNG (xorshift64). Not cryptographic — it only needs to
 /// spread test inputs around reproducibly.
@@ -194,6 +194,62 @@ fn merkle_verification_is_panic_free_for_seeded_arbitrary_proofs() {
     let leaf = BytesN::from_array(&env, &[0xA5; 32]);
     let empty_proof = Vec::new(&env);
     assert!(verify_proof(&env, &leaf, &empty_proof, &leaf));
+}
+
+/// Randomized timestamp advances must never permit root replacement at or
+/// beyond the original post's challenge-window deadline.
+#[test]
+fn challenge_window_replacement_stays_closed_after_deadline() {
+    const SEED: u64 = 0x75_F022_5EED_0001;
+    const WINDOW: u64 = 86_400;
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let token = env.register_stellar_asset_contract_v2(admin.clone());
+    let contract_id = env.register(SplitStreamVault, ());
+    let client = SplitStreamVaultClient::new(&env, &contract_id);
+    client.initialize(&admin, &oracle, &token.address(), &None);
+
+    let mut rng = Rng::new(SEED);
+    for case in 0..100u64 {
+        let posted_at = 2_000_000 + case * (2 * WINDOW + 1);
+        let root = rng.bytes32(&env);
+        let replacement = rng.bytes32(&env);
+        env.ledger().set_timestamp(posted_at);
+        client.post_cycle_root(&case, &root, &100);
+
+        let advance = rng.range(0, 2 * WINDOW);
+        env.ledger().set_timestamp(posted_at + advance);
+        let result = client.try_challenge_and_replace_root(&case, &replacement, &200);
+        let info = client.get_cycle_info(&case).unwrap();
+        assert_eq!(
+            info.posted_at, posted_at,
+            "seed {SEED:#018x}, case {case}: original post time changed"
+        );
+
+        if advance >= WINDOW {
+            assert_eq!(
+                result,
+                Err(Ok(SplitStreamError::ChallengeWindowClosed)),
+                "seed {SEED:#018x}, case {case}: replacement succeeded {advance}s after post"
+            );
+            assert!(
+                !info.replaced,
+                "seed {SEED:#018x}, case {case}: expired cycle was marked replaced"
+            );
+        } else {
+            assert_eq!(
+                result,
+                Ok(()),
+                "seed {SEED:#018x}, case {case}: in-window replacement failed"
+            );
+            assert!(
+                info.replaced,
+                "seed {SEED:#018x}, case {case}: successful replacement was not stored"
+            );
+        }
+    }
 }
 
 /// Vesting must release monotonically, never exceed the schedule total, and

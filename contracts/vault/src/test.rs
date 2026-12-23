@@ -684,6 +684,42 @@ mod challenge_window {
     }
 
     #[test]
+    fn replacement_at_23_hours_does_not_restart_the_challenge_window() {
+        let t = setup();
+        let posted_at = 1_000_000;
+        let (root1, _) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
+        let (root2, _) = build_manifest(&t.env, &[(t.admin.clone(), 200)]);
+        let (root3, _) = build_manifest(&t.env, &[(t.admin.clone(), 300)]);
+
+        t.env.ledger().set_timestamp(posted_at);
+        t.client().post_cycle_root(&1, &root1, &100);
+
+        t.env
+            .ledger()
+            .set_timestamp(posted_at + 23 * 60 * 60);
+        t.client().challenge_and_replace_root(&1, &root2, &200);
+
+        let info = t.client().get_cycle_info(&1).unwrap();
+        assert_eq!(info.posted_at, posted_at);
+        assert!(info.replaced);
+
+        t.env
+            .ledger()
+            .set_timestamp(posted_at + CHALLENGE_WINDOW_SECS);
+        assert!(t.client().get_claim_status(&t.admin, &1).claims_open);
+        assert_eq!(
+            t.client().try_challenge_and_replace_root(&1, &root3, &300),
+            Err(Ok(SplitStreamError::ChallengeWindowClosed))
+        );
+
+        let info = t.client().get_cycle_info(&1).unwrap();
+        assert_eq!(info.posted_at, posted_at);
+        assert_eq!(info.root, root2);
+        assert!(info.replaced);
+        assert_conserved(&t);
+    }
+
+    #[test]
     fn replacement_rejected_after_claims_started() {
         let t = setup();
         let (root, claims) = build_manifest(&t.env, &[(t.admin.clone(), 100)]);
