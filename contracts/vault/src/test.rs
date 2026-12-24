@@ -3952,3 +3952,421 @@ mod claim_budget {
         }
     }
 }
+
+/// Issue #73: fuzz the fixed-split list validator. A list of 0-100 entries
+/// with basis points in `0..=u32::MAX` must never panic, must not wrap the
+/// sum, and must be accepted only when the whole list sums to exactly 10_000.
+mod fixed_split_fuzz {
+    use super::*;
+
+    /// Deterministic seed: every run generates the same cases.
+    const SEED: u64 = 0x5EED_0073_1010_0073;
+    /// Number of generated lists (the issue asks for at least 500).
+    const CASES: u32 = 600;
+
+    /// Small deterministic PRNG (xorshift64) so a failing list is
+    /// reproducible from the printed seed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            // A zero state is a fixed point for xorshift, so never allow it.
+            Rng(if seed == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                seed
+            })
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn range(&mut self, lo: u64, hi: u64) -> u64 {
+            assert!(lo <= hi);
+            lo + self.next_u64() % (hi - lo + 1)
+        }
+
+        fn next_u32(&mut self) -> u32 {
+            (self.next_u64() >> 32) as u32
+        }
+    }
+
+    #[test]
+    fn fixed_split_lists_never_panic_and_accept_only_exact_10_000_bps() {
+        let t = setup();
+        let client = t.client();
+        // Distinct recipients reused across cases: every list has unique
+        // addresses, so a rejection is never a DuplicateRecipient.
+        let pool: std::vec::Vec<Address> = (0..=100).map(|_| Address::generate(&t.env)).collect();
+        let mut rng = Rng::new(SEED);
+
+        let mut cases_run = 0u32;
+        let mut accepted = 0u32;
+        let mut over_cap = 0u32;
+        let mut overflows = 0u32;
+        let mut wraps = 0u32;
+        // The list the contract should hold at the start of each case.
+        let mut stored: Vec<(Address, u32)> = Vec::new(&t.env);
+
+        for case in 0..CASES {
+            cases_run += 1;
+            let target_len = rng.range(0, 100) as usize;
+            let mode = rng.range(0, 3);
+            let bps: std::vec::Vec<u32> = match mode {
+                // Raw values anywhere in the u32 range.
+                0 => (0..target_len).map(|_| rng.next_u32()).collect(),
+                // Large values near u32::MAX: any list of 2+ entries sums well
+                // over u32::MAX.
+                1 => (0..target_len)
+                    .map(|_| u32::MAX - rng.next_u32() % 1_024)
+                    .collect(),
+                // Values that add up to exactly 10_000 (for len >= 1).
+                2 => {
+                    let mut remaining = 10_000u64;
+                    let mut values = std::vec::Vec::with_capacity(target_len);
+                    for i in 0..target_len {
+                        let v = if i + 1 == target_len {
+                            remaining
+                        } else {
+                            let v = rng.range(0, remaining);
+                            remaining -= v;
+                            v
+                        };
+                        values.push(v as u32);
+                    }
+                    values
+                }
+                // Sum is a multiple of 2^32 plus 10_000: a u32 accumulator
+                // would wrap to 10_000 and wrongly accept the list.
+                _ => {
+                    let m = rng.range(1, 5) as usize;
+                    let mut values = std::vec::Vec::new();
+                    for _ in 0..m {
+                        values.push(u32::MAX);
+                    }
+                    values.push((10_000 + 2 * m as u64) as u32);
+                    values
+                }
+            };
+            let len = bps.len();
+
+            let mut shares: Vec<(Address, u32)> = Vec::new(&t.env);
+            let mut sum: u128 = 0;
+            for (i, value) in bps.iter().enumerate() {
+                shares.push_back((pool[i].clone(), *value));
+                sum += u128::from(*value);
+            }
+
+            // Expected outcome, computed without any overflow: the cap is
+            // checked first, then the exact 10_000 total.
+            let expected = if len > MAX_FIXED_SHARES as usize {
+                Some(SplitStreamError::TooManyFixedShares)
+            } else if sum != 10_000 {
+                Some(SplitStreamError::InvalidShareTotal)
+            } else {
+                None
+            };
+
+            let got = match client.try_configure_fixed_shares(&shares) {
+                Ok(Ok(())) => None,
+                Err(Ok(err)) => Some(err),
+                Err(Err(invoke)) => {
+                    panic!("case {case} (seed {SEED:#x}): host error {invoke:?} for bps {bps:?}")
+                }
+                Ok(Err(conv)) => panic!(
+                    "case {case} (seed {SEED:#x}): return conversion error {conv:?} for bps {bps:?}"
+                ),
+            };
+            if got != expected {
+                panic!(
+                    "case {case} (seed {SEED:#x}): list of {len} bps {bps:?} returned \
+                     {got:?}, expected {expected:?}"
+                );
+            }
+
+            if got.is_none() {
+                accepted += 1;
+                stored = shares.clone();
+            } else if len > MAX_FIXED_SHARES as usize {
+                over_cap += 1;
+            }
+            if sum > u128::from(u32::MAX) {
+                overflows += 1;
+            }
+            if mode == 3 {
+                wraps += 1;
+            }
+
+            // A rejected list leaves the previously stored list untouched.
+            assert_eq!(
+                client.get_fixed_shares(),
+                stored,
+                "case {case} (seed {SEED:#x}): stored list changed after bps {bps:?}"
+            );
+        }
+
+        assert!(cases_run >= 500, "only {cases_run} cases ran");
+        assert!(
+            accepted > 0,
+            "no list summing to exactly 10_000 was accepted"
+        );
+        assert!(
+            over_cap > 0,
+            "no list longer than MAX_FIXED_SHARES was generated"
+        );
+        assert!(
+            overflows > 0,
+            "no list summing beyond u32::MAX was generated"
+        );
+        assert!(wraps > 0, "no wrapping-sum list was generated");
+    }
+}
+
+/// Issue #71: read-only views and `has_claimed` must not write storage, bump
+/// TTLs, emit events, or move any balance.
+mod view_purity {
+    use super::*;
+
+    /// Balances and totals that must not move across a view call: per watched
+    /// address the claimable balance, the token balance and the vesting
+    /// remaining, plus the vault's global credited and vesting-reserved totals.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Balances {
+        per_address: std::vec::Vec<(i128, i128, i128)>,
+        credited_total: i128,
+        vesting_reserved: i128,
+    }
+
+    fn balances(t: &TestEnv, watched: &[Address]) -> Balances {
+        let client = t.client();
+        let token = token::TokenClient::new(&t.env, &t.token);
+        Balances {
+            per_address: watched
+                .iter()
+                .map(|address| {
+                    (
+                        client.get_balance(address),
+                        token.balance(address),
+                        client.get_vesting_remaining(address),
+                    )
+                })
+                .collect(),
+            credited_total: client.get_total_credited(),
+            vesting_reserved: client.get_vesting_reserved(),
+        }
+    }
+
+    /// Run `call`, then assert it left the ledger state, every watched balance
+    /// and the recorded invocation footprint unchanged. The ledger state and
+    /// events come from `Env::to_snapshot` and the footprint counters come
+    /// from `Env::cost_estimate`, both from `testutils`. The auth section of
+    /// the snapshot is not compared: `mock_all_auths` records the mocked
+    /// authorization of every client call, read-only ones included.
+    fn assert_side_effect_free<R>(
+        t: &TestEnv,
+        label: &str,
+        watched: &[Address],
+        call: impl FnOnce() -> R,
+    ) -> R {
+        let snapshot_before = t.env.to_snapshot();
+        let balances_before = balances(t, watched);
+
+        let result = call();
+
+        // Read the footprint of the call before any other client invocation
+        // resets the metering. The event buffer is also cleared on every
+        // top-level call, so it only holds this call's events.
+        let resources = t.env.cost_estimate().resources();
+        let events_after = t.env.events().all();
+        let snapshot_after = t.env.to_snapshot();
+        let balances_after = balances(t, watched);
+
+        assert_eq!(
+            snapshot_after.ledger, snapshot_before.ledger,
+            "{label}: ledger entries or TTLs changed"
+        );
+        assert!(
+            events_after.events().is_empty(),
+            "{label}: emitted an event"
+        );
+        assert_eq!(
+            balances_after, balances_before,
+            "{label}: a balance or total changed"
+        );
+        assert_eq!(resources.write_entries, 0, "{label}: wrote ledger entries");
+        assert_eq!(resources.write_bytes, 0, "{label}: wrote ledger bytes");
+        assert_eq!(
+            resources.persistent_entry_rent_bumps, 0,
+            "{label}: bumped a persistent TTL"
+        );
+        assert_eq!(
+            resources.temporary_entry_rent_bumps, 0,
+            "{label}: bumped a temporary TTL"
+        );
+        assert_eq!(
+            resources.contract_events_size_bytes, 0,
+            "{label}: emitted an event"
+        );
+        result
+    }
+
+    #[test]
+    fn has_claimed_and_views_are_side_effect_free() {
+        let t = setup();
+        let client = t.client();
+        let watched = [
+            t.admin.clone(),
+            t.oracle.clone(),
+            t.contract_id.clone(),
+            Address::generate(&t.env),
+        ];
+
+        // Unconfigured state: get_fixed_shares is empty, get_cycle_info is
+        // None for an unposted cycle, has_claimed is false before any claim.
+        let shares =
+            assert_side_effect_free(&t, "get_fixed_shares (unconfigured)", &watched, || {
+                client.get_fixed_shares()
+            });
+        assert!(shares.is_empty(), "unconfigured fixed shares must be empty");
+        assert_eq!(
+            assert_side_effect_free(&t, "get_cycle_info (unposted)", &watched, || {
+                client.get_cycle_info(&7)
+            }),
+            None,
+            "an unposted cycle must report None"
+        );
+        assert!(!assert_side_effect_free(
+            &t,
+            "has_claimed (before any claim)",
+            &watched,
+            || client.has_claimed(&1, &t.admin)
+        ));
+
+        // Working state: funded vault, configured fixed shares, two posted
+        // cycles and one claim by the admin in cycle 1 only.
+        fund_vault(&t, 10_000);
+        let configured = vec![
+            &t.env,
+            (t.admin.clone(), 5_000_u32),
+            (t.oracle.clone(), 5_000_u32),
+        ];
+        client.configure_fixed_shares(&configured);
+        let (root1, claims1) =
+            build_manifest(&t.env, &[(t.admin.clone(), 100), (t.oracle.clone(), 50)]);
+        let (root2, _) = build_manifest(&t.env, &[(t.oracle.clone(), 70), (t.admin.clone(), 30)]);
+        t.env.ledger().set_timestamp(1_000_000);
+        client.post_cycle_root(&1, &root1, &150);
+        client.post_cycle_root(&2, &root2, &100);
+        t.env
+            .ledger()
+            .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS);
+        client.credit_claim(&t.admin, &1, &100, proof_for(&claims1, &t.admin));
+
+        // has_claimed: true after the claim, for that (cycle, contributor)
+        // pair only.
+        assert!(assert_side_effect_free(
+            &t,
+            "has_claimed (claimed pair)",
+            &watched,
+            || client.has_claimed(&1, &t.admin)
+        ));
+        assert!(!assert_side_effect_free(
+            &t,
+            "has_claimed (other contributor)",
+            &watched,
+            || client.has_claimed(&1, &t.oracle)
+        ));
+        assert!(!assert_side_effect_free(
+            &t,
+            "has_claimed (other cycle)",
+            &watched,
+            || client.has_claimed(&2, &t.admin)
+        ));
+        assert!(!assert_side_effect_free(
+            &t,
+            "has_claimed (unposted cycle)",
+            &watched,
+            || client.has_claimed(&3, &t.admin)
+        ));
+
+        // get_cycle_info: None for an unposted cycle, the stored root for a
+        // posted one.
+        assert_eq!(
+            assert_side_effect_free(&t, "get_cycle_info (unposted)", &watched, || {
+                client.get_cycle_info(&3)
+            }),
+            None
+        );
+        let info = assert_side_effect_free(&t, "get_cycle_info (posted)", &watched, || {
+            client.get_cycle_info(&1)
+        });
+        assert_eq!(info.expect("cycle 1 is posted").root, root1);
+
+        // get_fixed_shares: the stored list once configured.
+        assert_eq!(
+            assert_side_effect_free(&t, "get_fixed_shares (configured)", &watched, || {
+                client.get_fixed_shares()
+            }),
+            configured
+        );
+
+        // Every other read-only view: same guarantees.
+        let _ = assert_side_effect_free(&t, "get_admin", &watched, || client.get_admin());
+        let _ = assert_side_effect_free(&t, "get_oracle", &watched, || client.get_oracle());
+        let _ =
+            assert_side_effect_free(&t, "get_balance", &watched, || client.get_balance(&t.admin));
+        let _ =
+            assert_side_effect_free(&t, "get_cycle_root", &watched, || client.get_cycle_root(&1));
+        let _ = assert_side_effect_free(&t, "get_claim_context", &watched, || {
+            client.get_claim_context(&1, &t.admin)
+        });
+        let _ = assert_side_effect_free(&t, "get_claim_status", &watched, || {
+            client.get_claim_status(&t.admin, &1)
+        });
+        let _ = assert_side_effect_free(&t, "get_metadata", &watched, || client.get_metadata());
+        let _ = assert_side_effect_free(&t, "get_sweep_timelock", &watched, || {
+            client.get_sweep_timelock()
+        });
+        let _ =
+            assert_side_effect_free(&t, "get_vesting", &watched, || client.get_vesting(&t.admin));
+        let _ = assert_side_effect_free(&t, "get_vesting_remaining", &watched, || {
+            client.get_vesting_remaining(&t.admin)
+        });
+        let _ = assert_side_effect_free(&t, "get_fixed_share", &watched, || {
+            client.get_fixed_share(&t.admin)
+        });
+        let _ = assert_side_effect_free(&t, "get_total_credited", &watched, || {
+            client.get_total_credited()
+        });
+        let _ = assert_side_effect_free(&t, "get_vesting_reserved", &watched, || {
+            client.get_vesting_reserved()
+        });
+        let _ = assert_side_effect_free(&t, "get_available_funds_breakdown", &watched, || {
+            client.get_available_funds_breakdown()
+        });
+        let _ = assert_side_effect_free(&t, "has_sweep_pending", &watched, || {
+            client.has_sweep_pending()
+        });
+        let _ =
+            assert_side_effect_free(&t, "get_liabilities", &watched, || client.get_liabilities());
+        let _ = assert_side_effect_free(&t, "get_available_funds", &watched, || {
+            client.get_available_funds()
+        });
+        let _ = assert_side_effect_free(&t, "get_sweep_request", &watched, || {
+            client.get_sweep_request()
+        });
+        let _ = assert_side_effect_free(&t, "get_challenge_window_secs", &watched, || {
+            client.get_challenge_window_secs()
+        });
+        let _ = assert_side_effect_free(&t, "get_version", &watched, || client.get_version());
+        let _ = assert_side_effect_free(&t, "get_next_sweep_at", &watched, || {
+            client.get_next_sweep_at()
+        });
+    }
+}
