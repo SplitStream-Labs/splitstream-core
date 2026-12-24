@@ -11,11 +11,12 @@
 
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
-    token, Address, BytesN, Env, Vec,
+    token, Address, BytesN, Env, IntoVal, Symbol, Vec,
 };
 
 use crate::merkle::{leaf_hash, verify_proof};
 use crate::test::build_manifest;
+use crate::types::DEFAULT_CHALLENGE_WINDOW_SECS;
 use crate::{SplitStreamVault, SplitStreamVaultClient};
 
 /// Small deterministic PRNG (xorshift64). Not cryptographic — it only needs to
@@ -437,5 +438,301 @@ fn tiny_amounts_truncate_small_shares_to_zero() {
         assert_eq!(got_small, amount / 10_000, "amount {amount}");
         assert_eq!(got_large, amount * 9_999 / 10_000, "amount {amount}");
         assert!(amount - got_small - got_large < 2, "amount {amount}");
+    }
+}
+
+type PendingClaim = (u64, i128, u64, Vec<BytesN<32>>);
+
+fn post_single_claim(
+    env: &Env,
+    client: &SplitStreamVaultClient<'_>,
+    contributor: &Address,
+    cycle_id: u64,
+    amount: i128,
+    posted_at: u64,
+) -> PendingClaim {
+    let entries = [(contributor.clone(), amount)];
+    let (root, claims) = build_manifest(env, &entries);
+    client.post_cycle_root(&cycle_id, &root, &amount);
+    let proof = claims
+        .into_iter()
+        .next()
+        .expect("single-entry manifest has one claim")
+        .2;
+    (cycle_id, amount, posted_at, proof)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_payment_invariants(
+    client: &SplitStreamVaultClient<'_>,
+    token_client: &token::TokenClient<'_>,
+    vault_id: &Address,
+    contributor: &Address,
+    total_deposited: i128,
+    total_paid_out: i128,
+    seed: u64,
+    step: u64,
+) {
+    assert!(
+        total_paid_out <= total_deposited,
+        "seed {seed:#018x} step {step}: paid {total_paid_out} exceeds deposits {total_deposited}"
+    );
+    assert_eq!(
+        token_client.balance(contributor),
+        total_paid_out,
+        "seed {seed:#018x} step {step}: tracked payout differs from token balance"
+    );
+    assert!(
+        client.get_available_funds() >= 0,
+        "seed {seed:#018x} step {step}: available funds went negative"
+    );
+    assert!(
+        token_client.balance(vault_id) >= 0,
+        "seed {seed:#018x} step {step}: vault token balance went negative"
+    );
+}
+
+fn assert_underfunded_withdraw_fails_with_token_error(
+    env: &Env,
+    vault_id: &Address,
+    contributor: &Address,
+    seed: u64,
+    step: u64,
+) {
+    let result = env.try_invoke_contract::<(), soroban_sdk::Error>(
+        vault_id,
+        &Symbol::new(env, "withdraw"),
+        (contributor.clone(),).into_val(env),
+    );
+    let error = match result {
+        Err(Ok(error)) => error,
+        other => {
+            panic!("seed {seed:#018x} step {step}: expected token contract error, got {other:?}")
+        }
+    };
+    assert!(
+        error.is_type(soroban_sdk::xdr::ScErrorType::Contract),
+        "seed {seed:#018x} step {step}: expected a token contract error, got {error:?}"
+    );
+    assert_eq!(
+        error.get_code(),
+        10,
+        "seed {seed:#018x} step {step}: unexpected token error code"
+    );
+}
+
+/// Randomized deposit, root-post, claim-credit and withdrawal sequences must
+/// never pay out more than deposited. Every seed also attempts an underfunded
+/// withdrawal and checks the token failure leaves the claim and vault intact.
+#[test]
+fn vault_payouts_never_exceed_deposits_across_seeded_sequences() {
+    for case in 0..24u64 {
+        let seed = 0x7605_5EED_0000_0001u64.wrapping_add(case * 0x9E37_79B9);
+        let mut rng = Rng::new(seed);
+        let env = Env::default();
+        env.mock_all_auths();
+        env.cost_estimate().budget().reset_unlimited();
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let contributor = Address::generate(&env);
+        let token_address = env.register_stellar_asset_contract_v2(admin.clone());
+        let sac = token::StellarAssetClient::new(&env, &token_address.address());
+        let token_client = token::TokenClient::new(&env, &token_address.address());
+        let vault_id = env.register(SplitStreamVault, ());
+        let client = SplitStreamVaultClient::new(&env, &vault_id);
+        client.initialize(&admin, &oracle, &token_address.address(), &None);
+
+        let mut total_deposited = 0i128;
+        let mut total_paid_out = 0i128;
+        let mut step = 0u64;
+        let mut next_cycle_id = 1u64;
+        let mut now = 1_000u64;
+        let mut pending_claims: std::vec::Vec<PendingClaim> = std::vec::Vec::new();
+
+        // Guarantee every seed exercises a valid deposit, post, credit, and
+        // a token-level underfunded withdrawal.
+        let initial_deposit = rng.i128_range(1, 100);
+        sac.mint(&admin, &initial_deposit);
+        client.deposit(&admin, &initial_deposit);
+        total_deposited += initial_deposit;
+        assert_payment_invariants(
+            &client,
+            &token_client,
+            &vault_id,
+            &contributor,
+            total_deposited,
+            total_paid_out,
+            seed,
+            step,
+        );
+        step += 1;
+
+        let claim_amount = initial_deposit + rng.i128_range(1, 100);
+        env.ledger().set_timestamp(now);
+        pending_claims.push(post_single_claim(
+            &env,
+            &client,
+            &contributor,
+            next_cycle_id,
+            claim_amount,
+            now,
+        ));
+        next_cycle_id += 1;
+        assert_payment_invariants(
+            &client,
+            &token_client,
+            &vault_id,
+            &contributor,
+            total_deposited,
+            total_paid_out,
+            seed,
+            step,
+        );
+        step += 1;
+
+        let (cycle_id, amount, posted_at, proof) = pending_claims.remove(0);
+        now = now.max(posted_at + DEFAULT_CHALLENGE_WINDOW_SECS);
+        env.ledger().set_timestamp(now);
+        client.credit_claim(&contributor, &cycle_id, &amount, &proof);
+        assert_payment_invariants(
+            &client,
+            &token_client,
+            &vault_id,
+            &contributor,
+            total_deposited,
+            total_paid_out,
+            seed,
+            step,
+        );
+        step += 1;
+
+        let claim_before = client.get_balance(&contributor);
+        let vault_before = token_client.balance(&vault_id);
+        assert!(claim_before > vault_before);
+        assert_underfunded_withdraw_fails_with_token_error(
+            &env,
+            &vault_id,
+            &contributor,
+            seed,
+            step,
+        );
+        assert_eq!(
+            client.get_balance(&contributor),
+            claim_before,
+            "seed {seed:#018x} step {step}: failed withdrawal cleared the claim"
+        );
+        assert_eq!(
+            token_client.balance(&vault_id),
+            vault_before,
+            "seed {seed:#018x} step {step}: failed withdrawal changed vault token balance"
+        );
+        assert_payment_invariants(
+            &client,
+            &token_client,
+            &vault_id,
+            &contributor,
+            total_deposited,
+            total_paid_out,
+            seed,
+            step,
+        );
+        step += 1;
+
+        for _ in 0..32 {
+            match rng.range(0, 3) {
+                0 => {
+                    let amount = rng.i128_range(1, 1_500);
+                    sac.mint(&admin, &amount);
+                    client.deposit(&admin, &amount);
+                    total_deposited += amount;
+                }
+                1 => {
+                    let amount = rng.i128_range(1, 2_000);
+                    env.ledger().set_timestamp(now);
+                    pending_claims.push(post_single_claim(
+                        &env,
+                        &client,
+                        &contributor,
+                        next_cycle_id,
+                        amount,
+                        now,
+                    ));
+                    next_cycle_id += 1;
+                }
+                2 => {
+                    if pending_claims.is_empty() {
+                        let amount = rng.i128_range(1, 2_000);
+                        env.ledger().set_timestamp(now);
+                        pending_claims.push(post_single_claim(
+                            &env,
+                            &client,
+                            &contributor,
+                            next_cycle_id,
+                            amount,
+                            now,
+                        ));
+                        next_cycle_id += 1;
+                        assert_payment_invariants(
+                            &client,
+                            &token_client,
+                            &vault_id,
+                            &contributor,
+                            total_deposited,
+                            total_paid_out,
+                            seed,
+                            step,
+                        );
+                    }
+                    let index = rng.range(0, pending_claims.len() as u64 - 1) as usize;
+                    let (cycle_id, amount, posted_at, proof) = pending_claims.remove(index);
+                    now = now.max(posted_at + DEFAULT_CHALLENGE_WINDOW_SECS);
+                    env.ledger().set_timestamp(now);
+                    client.credit_claim(&contributor, &cycle_id, &amount, &proof);
+                }
+                _ => {
+                    let claim_before = client.get_balance(&contributor);
+                    let vault_before = token_client.balance(&vault_id);
+                    if claim_before == 0 {
+                        assert_eq!(
+                            client.try_withdraw(&contributor),
+                            Err(Ok(crate::errors::SplitStreamError::InsufficientBalance)),
+                            "seed {seed:#018x} step {step}: empty withdrawal had wrong error"
+                        );
+                    } else if claim_before > vault_before {
+                        assert_underfunded_withdraw_fails_with_token_error(
+                            &env,
+                            &vault_id,
+                            &contributor,
+                            seed,
+                            step,
+                        );
+                        assert_eq!(
+                            client.get_balance(&contributor),
+                            claim_before,
+                            "seed {seed:#018x} step {step}: failed withdrawal cleared the claim"
+                        );
+                        assert_eq!(
+                            token_client.balance(&vault_id),
+                            vault_before,
+                            "seed {seed:#018x} step {step}: failed withdrawal changed vault token balance"
+                        );
+                    } else {
+                        client.withdraw(&contributor);
+                        total_paid_out += claim_before;
+                    }
+                }
+            }
+            assert_payment_invariants(
+                &client,
+                &token_client,
+                &vault_id,
+                &contributor,
+                total_deposited,
+                total_paid_out,
+                seed,
+                step,
+            );
+            step += 1;
+        }
     }
 }

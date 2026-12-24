@@ -273,6 +273,11 @@ Each decision is recorded as an ADR: [pull payments](docs/adr/0001-pull-payments
   `caller`'s own authorization. One function serves the automated (oracle) and
   manual (admin) triggers (ADR 0005, which supersedes ADR 0003's two-function
   split).
+- **Fixed-split rounding dust is observable.** If integer basis-point division
+  leaves an uncredited remainder, `distribute_fixed` emits
+  `fixed_split_dust(dust, amount)`; exact splits emit no dust event. This
+  reports the retained remainder without changing recipient credits or vault
+  accounting.
 - **`claim_vested` with no schedule returns `NoVestingSchedule`** (error 17) —
   a dedicated variant so downstream SDKs can distinguish "no schedule" from
   "no balance".

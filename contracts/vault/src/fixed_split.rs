@@ -166,6 +166,10 @@ fn internal_distribute_fixed(env: &Env, amount: i128) -> Result<(), SplitStreamE
         .checked_sub(credited)
         .ok_or(SplitStreamError::InvalidAmount)?;
     if remainder > 0 {
+        env.events().publish(
+            (Symbol::new(env, EVENT_FIXED_SPLIT_DUST), remainder, amount),
+            (),
+        );
         if let Some(sink) = storage::get_dust_sink(env) {
             storage::add_balance(env, &sink, remainder)?;
             env.events().publish(

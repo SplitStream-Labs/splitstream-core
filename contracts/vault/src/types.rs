@@ -81,6 +81,7 @@ pub const EVENT_CLAIM_CREDITED: &str = "claim_credited";
 pub const EVENT_WITHDRAWN: &str = "withdrawn";
 pub const EVENT_FIXED_SHARES_CONFIGURED: &str = "fixed_shares_configured";
 pub const EVENT_FIXED_DISTRIBUTED: &str = "fixed_distributed";
+pub const EVENT_FIXED_SPLIT_DUST: &str = "fixed_split_dust";
 pub const EVENT_DUST_SINK_CONFIGURED: &str = "dust_sink_configured";
 pub const EVENT_VESTING_CREATED: &str = "vesting_created";
 pub const EVENT_VESTED_CLAIMED: &str = "vested_claimed";
