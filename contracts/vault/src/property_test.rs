@@ -721,6 +721,178 @@ fn vault_payouts_never_exceed_deposits_across_seeded_sequences() {
                         total_paid_out += claim_before;
                     }
                 }
+
+                /// Randomized sweep request/execute/cancel sequences must never move funds
+                /// outside the vault's free-funds envelope or bypass a pending request's
+                /// timelock. Each seed also retries failed executions after the request
+                /// becomes ready (and, where necessary, after adding enough deposits).
+                #[test]
+                fn sweep_sequences_preserve_state_and_timelock_across_seeds() {
+                    for case in 0..20u64 {
+                        let seed = 0x5EE1_0000_0000_0001u64.wrapping_add(case * 0x9E37_79B9);
+                        let mut rng = Rng::new(seed);
+                        let env = Env::default();
+                        env.mock_all_auths();
+                        env.cost_estimate().budget().reset_unlimited();
+
+                        let admin = Address::generate(&env);
+                        let oracle = Address::generate(&env);
+                        let contributor = Address::generate(&env);
+                        let destination = Address::generate(&env);
+                        let token = env.register_stellar_asset_contract_v2(admin.clone());
+                        let sac = token::StellarAssetClient::new(&env, &token.address());
+                        let token_client = token::TokenClient::new(&env, &token.address());
+                        let vault_id = env.register(SplitStreamVault, ());
+                        let client = SplitStreamVaultClient::new(&env, &vault_id);
+                        client.initialize(&admin, &oracle, &token.address(), &None);
+
+                        let mut shares = Vec::new(&env);
+                        shares.push_back((contributor.clone(), 10_000));
+                        client.configure_fixed_shares(&shares);
+
+                        let mut now = 1_000_000u64;
+                        env.ledger().set_timestamp(now);
+
+                        let initial = rng.i128_range(1_000, 10_000);
+                        sac.mint(&admin, &initial);
+                        client.deposit(&admin, &initial);
+
+                        for step in 0..32u64 {
+                            now = now.saturating_add(rng.range(0, 20_000));
+                            env.ledger().set_timestamp(now);
+
+                            match rng.range(0, 5) {
+                                0 => {
+                                    let amount = rng.i128_range(1, 5_000);
+                                    sac.mint(&admin, &amount);
+                                    client.deposit(&admin, &amount);
+                                }
+                                1 => {
+                                    let on_hand = token_client.balance(&vault_id);
+                                    if on_hand > 0 {
+                                        let amount = rng.i128_range(1, on_hand.min(5_000));
+                                        client.distribute_fixed(&oracle, &amount);
+                                    }
+                                }
+                                2 => {
+                                    let credited = client.get_balance(&contributor);
+                                    if credited > 0 && credited <= token_client.balance(&vault_id) {
+                                        client.withdraw(&contributor);
+                                    }
+                                }
+                                3 => {
+                                    let available = client.get_available_funds().max(0);
+                                    let amount = if available == 0 {
+                                        rng.i128_range(1, 5_000)
+                                    } else {
+                                        rng.i128_range(1, (available + 5_000).max(1))
+                                    };
+                                    client.request_sweep(&destination, &amount);
+                                }
+                                4 => {
+                                    client.cancel_sweep();
+                                }
+                                _ => {
+                                    if let Some(request) = client.get_sweep_request() {
+                                        let reserved = client.get_total_credited() + client.get_vesting_reserved();
+                                        let on_hand_before = token_client.balance(&vault_id);
+                                        let available_before = on_hand_before.saturating_sub(reserved);
+
+                                        let result = client.try_execute_sweep();
+                                        match result {
+                                            Ok(Ok(())) => {
+                                                assert!(
+                                                    env.ledger().timestamp() >= request.ready_at(),
+                                                    "seed {seed:#018x} step {step}: successful execute bypassed timelock"
+                                                );
+                                                assert!(
+                                                    request.amount <= available_before,
+                                                    "seed {seed:#018x} step {step}: successful execute moved {} above free funds {}",
+                                                    request.amount,
+                                                    available_before
+                                                );
+                                                assert_eq!(
+                                                    client.get_sweep_request(),
+                                                    None,
+                                                    "seed {seed:#018x} step {step}: successful execute left request pending"
+                                                );
+                                                assert_eq!(
+                                                    on_hand_before - token_client.balance(&vault_id),
+                                                    request.amount,
+                                                    "seed {seed:#018x} step {step}: execute transfer mismatch"
+                                                );
+                                            }
+                                            Err(Ok(_)) => {
+                                                assert_eq!(
+                                                    client.get_sweep_request(),
+                                                    Some(request.clone()),
+                                                    "seed {seed:#018x} step {step}: failed execute changed pending request"
+                                                );
+                                                assert_eq!(
+                                                    token_client.balance(&vault_id),
+                                                    on_hand_before,
+                                                    "seed {seed:#018x} step {step}: failed execute changed vault balance"
+                                                );
+
+                                                env.ledger()
+                                                    .set_timestamp(env.ledger().timestamp().max(request.ready_at()));
+                                                let available = client.get_available_funds();
+                                                if request.amount > available {
+                                                    let top_up = request.amount - available;
+                                                    sac.mint(&admin, &top_up);
+                                                    client.deposit(&admin, &top_up);
+                                                }
+                                                client.execute_sweep();
+                                                assert_eq!(
+                                                    client.get_sweep_request(),
+                                                    None,
+                                                    "seed {seed:#018x} step {step}: retry left request pending"
+                                                );
+                                            }
+                                            other => panic!(
+                                                "seed {seed:#018x} step {step}: unexpected execute result {other:?}"
+                                            ),
+                                        }
+                                    } else {
+                                        assert!(
+                                            client.try_execute_sweep().is_err(),
+                                            "seed {seed:#018x} step {step}: execute without request succeeded"
+                                        );
+                                    }
+                                }
+                            }
+
+                            assert!(
+                                client.get_available_funds() >= 0,
+                                "seed {seed:#018x} step {step}: available funds went negative"
+                            );
+                            assert!(
+                                token_client.balance(&vault_id) >= 0,
+                                "seed {seed:#018x} step {step}: vault balance went negative"
+                            );
+                        }
+
+                        // If randomness leaves a request pending, the seed must finish with a
+                        // successful retry after the timelock rather than stranding state.
+                        if let Some(request) = client.get_sweep_request() {
+                            env.ledger()
+                                .set_timestamp(env.ledger().timestamp().max(request.ready_at()));
+                            let available = client.get_available_funds();
+                            if request.amount > available {
+                                let top_up = request.amount - available;
+                                sac.mint(&admin, &top_up);
+                                client.deposit(&admin, &top_up);
+                            }
+                            client.execute_sweep();
+                            assert_eq!(
+                                client.get_sweep_request(),
+                                None,
+                                "seed {seed:#018x}: final retry left request pending"
+                            );
+                        }
+
+                    }
+                }
             }
             assert_payment_invariants(
                 &client,
